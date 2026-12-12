@@ -14,6 +14,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.digitalducktape.openride.AppContainer
 import dev.digitalducktape.openride.BuildConfig
+import dev.digitalducktape.openride.bryan.bryanGraph
 import dev.digitalducktape.openride.games.session.VisitDestination
 import dev.digitalducktape.openride.viewModelFactory
 import dev.digitalducktape.openride.ui.creator.CreatorRoute
@@ -68,6 +69,8 @@ fun OpenRideNavHost(appContainer: AppContainer) {
         popEnterTransition = { EnterTransition.None },
         popExitTransition = { ExitTransition.None },
     ) {
+        bryanGraph(navController, appContainer)
+
         composable(Destinations.ProfileSelect) {
             val viewModel: ProfileSelectViewModel = viewModel(
                 factory = viewModelFactory {

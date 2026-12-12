@@ -9,13 +9,13 @@ import org.junit.Test
 class TopLevelDestinationTest {
 
     @Test
-    fun `the five tabs keep their order and routes`() {
+    fun `the tabs keep their order and routes`() {
         assertEquals(
-            listOf(MainTabs.Home, MainTabs.Classes, MainTabs.Games, MainTabs.History, MainTabs.Profile),
+            listOf(MainTabs.Home, MainTabs.Classes, MainTabs.Games, MainTabs.History, "bryan", MainTabs.Profile),
             TopLevelDestination.entries.map { it.route },
         )
         assertEquals(
-            listOf("Home", "Classes", "Games", "History", "Settings"),
+            listOf("Home", "Classes", "Games", "History", "Bryan", "Settings"),
             TopLevelDestination.entries.map { it.label },
         )
     }

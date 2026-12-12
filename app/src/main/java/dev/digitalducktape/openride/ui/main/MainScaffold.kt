@@ -252,6 +252,9 @@ fun MainScaffold(
                     },
                 )
             }
+            composable(dev.digitalducktape.openride.bryan.BryanNav.Tab) {
+                dev.digitalducktape.openride.bryan.BryanTabRoute(outerNavController)
+            }
             composable(MainTabs.Profile) {
                 ProfileTabScreen(
                     viewModel = profileViewModel,
