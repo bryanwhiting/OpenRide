@@ -1,0 +1,196 @@
+package dev.digitalducktape.openride.bryan.trial
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.digitalducktape.openride.ui.designsystem.OrColors
+import dev.digitalducktape.openride.ui.designsystem.OrSpacing
+import dev.digitalducktape.openride.ui.designsystem.OrType
+import dev.digitalducktape.openride.ui.designsystem.component.OrChip
+import dev.digitalducktape.openride.ui.designsystem.component.OrEyebrow
+import dev.digitalducktape.openride.ui.designsystem.component.OrListRow
+import dev.digitalducktape.openride.ui.designsystem.component.OrPrimaryButton
+import dev.digitalducktape.openride.ui.designsystem.component.OrScreenHeader
+import dev.digitalducktape.openride.ui.designsystem.component.OrSecondaryButton
+import dev.digitalducktape.openride.ui.designsystem.component.OrTile
+
+/** Time-trial setup, connected to its view model. */
+@Composable
+fun TimeTrialSetupRoute(
+    viewModel: TimeTrialSetupViewModel,
+    onStartTrial: (durationMin: Int, warmupMin: Int, targetJoules: Long) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    TimeTrialSetupScreen(
+        uiState = uiState,
+        onPickDuration = viewModel::pickDuration,
+        onPickWarmup = viewModel::pickWarmup,
+        onPickTarget = viewModel::pickTarget,
+        onNudgeCustom = viewModel::nudgeCustom,
+        onStart = { if (viewModel.startRide()) onStartTrial(uiState.durationMin, uiState.warmupMin, uiState.targetJoules ?: 0L) },
+        onBack = onBack,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Left: the length and warm-up pickers and Start. Right: the leaderboard for the picked length,
+ * so choosing a length is also how the boards are browsed.
+ */
+@Composable
+fun TimeTrialSetupScreen(
+    uiState: TimeTrialSetupUiState,
+    onPickDuration: (Int) -> Unit,
+    onPickWarmup: (Int) -> Unit,
+    onPickTarget: (TargetChoice) -> Unit,
+    onNudgeCustom: (Int) -> Unit,
+    onStart: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(OrColors.Background)
+            .padding(horizontal = OrSpacing.ScreenGutter),
+    ) {
+        OrScreenHeader(title = "Time trial", onBack = onBack)
+        Row(
+            modifier = Modifier.fillMaxSize().padding(bottom = OrSpacing.lg),
+            horizontalArrangement = Arrangement.spacedBy(OrSpacing.lg),
+        ) {
+            OrTile(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                OrEyebrow("Length (minutes)")
+                ChipRow(
+                    options = TimeTrialOptions.DurationsMin,
+                    selected = uiState.durationMin,
+                    onPick = onPickDuration,
+                )
+                OrEyebrow("Warm-up (minutes)", modifier = Modifier.padding(top = OrSpacing.lg))
+                ChipRow(
+                    options = TimeTrialOptions.WarmupsMin,
+                    selected = uiState.warmupMin,
+                    onPick = onPickWarmup,
+                )
+                OrEyebrow("Target output", modifier = Modifier.padding(top = OrSpacing.lg))
+                Row(
+                    modifier = Modifier.padding(top = OrSpacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(OrSpacing.sm),
+                ) {
+                    TargetChoice.entries.filter { it in uiState.availableTargets }.forEach { choice ->
+                        OrChip(
+                            text = choice.label,
+                            selected = choice == uiState.targetChoice,
+                            onClick = { onPickTarget(choice) },
+                        )
+                    }
+                }
+                if (uiState.targetChoice == TargetChoice.CUSTOM) {
+                    Row(
+                        modifier = Modifier.padding(top = OrSpacing.sm),
+                        horizontalArrangement = Arrangement.spacedBy(OrSpacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OrSecondaryButton(text = "−10", onClick = { onNudgeCustom(-10) })
+                        OrSecondaryButton(text = "−1", onClick = { onNudgeCustom(-1) })
+                        Text(
+                            text = "${uiState.customKj} kJ",
+                            style = OrType.Title,
+                            color = OrColors.OnBackground,
+                            modifier = Modifier.padding(horizontal = OrSpacing.sm),
+                        )
+                        OrSecondaryButton(text = "+1", onClick = { onNudgeCustom(1) })
+                        OrSecondaryButton(text = "+10", onClick = { onNudgeCustom(10) })
+                    }
+                }
+                Text(
+                    text = uiState.targetCaption,
+                    style = OrType.Caption,
+                    color = OrColors.OnSurfaceMuted,
+                    modifier = Modifier.padding(top = OrSpacing.sm),
+                )
+                Spacer(Modifier.weight(1f))
+                OrPrimaryButton(
+                    text = "Start ${uiState.durationMin}-minute trial",
+                    onClick = onStart,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                OrEyebrow("${uiState.durationMin}-minute leaderboard", color = OrColors.Accent)
+                Board(uiState.board, modifier = Modifier.padding(top = OrSpacing.sm))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChipRow(options: List<Int>, selected: Int, onPick: (Int) -> Unit) {
+    Row(
+        modifier = Modifier.padding(top = OrSpacing.sm),
+        horizontalArrangement = Arrangement.spacedBy(OrSpacing.sm),
+    ) {
+        options.forEach { option ->
+            OrChip(text = "$option", selected = option == selected, onClick = { onPick(option) })
+        }
+    }
+}
+
+@Composable
+private fun Board(rows: List<TrialBoardRow>?, modifier: Modifier = Modifier) {
+    when {
+        rows == null -> Text("Loading…", style = OrType.Body, color = OrColors.OnSurfaceMuted, modifier = modifier)
+        rows.isEmpty() -> Text(
+            text = "No attempts at this length yet. Your first one sets the mark to beat.",
+            style = OrType.Body,
+            color = OrColors.OnSurfaceMuted,
+            modifier = modifier,
+        )
+        else -> LazyColumn(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(OrSpacing.sm),
+            contentPadding = PaddingValues(bottom = OrSpacing.sm),
+        ) {
+            items(rows, key = { it.rank }) { row -> BoardRow(row) }
+        }
+    }
+}
+
+@Composable
+private fun BoardRow(row: TrialBoardRow) {
+    OrListRow(
+        trailing = {
+            Text(text = row.avgPowerLabel, style = OrType.Subtitle, color = OrColors.OnBackground)
+            Text(text = row.dateLabel, style = OrType.Caption, color = OrColors.OnSurfaceMuted)
+        },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "${row.rank}",
+                style = OrType.Title,
+                color = if (row.rank == 1) OrColors.Accent else OrColors.OnSurfaceMuted,
+                modifier = Modifier.width(48.dp),
+            )
+            Text(text = row.outputLabel, style = OrType.Title, color = OrColors.OnBackground)
+        }
+    }
+}

@@ -16,6 +16,7 @@ import dev.digitalducktape.openride.ui.designsystem.OrSpacing
 import dev.digitalducktape.openride.ui.designsystem.OrType
 import dev.digitalducktape.openride.ui.designsystem.component.OrEyebrow
 import dev.digitalducktape.openride.ui.designsystem.component.OrPrimaryButton
+import dev.digitalducktape.openride.ui.designsystem.component.OrSecondaryButton
 import dev.digitalducktape.openride.ui.designsystem.component.OrTile
 
 /**
@@ -23,15 +24,42 @@ import dev.digitalducktape.openride.ui.designsystem.component.OrTile
  * across; the unused width stays empty until a mod fills it.
  */
 @Composable
-fun BryanTab(onOpenGhost: () -> Unit, modifier: Modifier = Modifier) {
+fun BryanTab(onOpenGhost: () -> Unit, onOpenTimeTrial: () -> Unit, modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .fillMaxSize()
             .padding(start = OrSpacing.ScreenGutter, end = OrSpacing.ScreenGutter, top = OrSpacing.sm, bottom = OrSpacing.lg),
         horizontalArrangement = Arrangement.spacedBy(OrSpacing.lg),
     ) {
+        TimeTrialTile(onOpenTimeTrial = onOpenTimeTrial, modifier = Modifier.weight(1f).fillMaxHeight())
         GhostTile(onOpenGhost = onOpenGhost, modifier = Modifier.weight(1f).fillMaxHeight())
-        Spacer(Modifier.weight(2f))
+        Spacer(Modifier.weight(1f))
+    }
+}
+
+/** Time trial: a fixed-length effort against your best at that length, with a leaderboard. */
+@Composable
+private fun TimeTrialTile(onOpenTimeTrial: () -> Unit, modifier: Modifier = Modifier) {
+    OrTile(modifier = modifier, onClick = onOpenTimeTrial) {
+        OrEyebrow(text = "⏱  Time trial", color = OrColors.Accent)
+        Text(
+            text = "Beat your best",
+            style = OrType.Title,
+            color = OrColors.OnBackground,
+            modifier = Modifier.padding(top = OrSpacing.sm),
+        )
+        Text(
+            text = "Pick 5 to 45 minutes, warm up, then race your best at that length. Every attempt goes on a leaderboard.",
+            style = OrType.Body,
+            color = OrColors.OnSurfaceMuted,
+            modifier = Modifier.padding(top = OrSpacing.xs),
+        )
+        Spacer(modifier = Modifier.weight(1f).heightIn(min = OrSpacing.lg))
+        OrPrimaryButton(
+            text = "Set up a trial",
+            onClick = onOpenTimeTrial,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -53,7 +81,7 @@ private fun GhostTile(onOpenGhost: () -> Unit, modifier: Modifier = Modifier) {
             modifier = Modifier.padding(top = OrSpacing.xs),
         )
         Spacer(modifier = Modifier.weight(1f).heightIn(min = OrSpacing.lg))
-        OrPrimaryButton(
+        OrSecondaryButton(
             text = "Pick a ghost",
             onClick = onOpenGhost,
             modifier = Modifier.fillMaxWidth(),

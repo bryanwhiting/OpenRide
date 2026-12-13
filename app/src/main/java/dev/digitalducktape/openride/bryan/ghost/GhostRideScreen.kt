@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
@@ -154,7 +155,7 @@ fun GhostRideContent(
 }
 
 /** The ghost's line and legend colour: muted, so the rider's accent line reads on top of it. */
-private val GhostLine = OrColors.OnSurfaceMuted
+internal val GhostLine = OrColors.OnSurfaceMuted
 
 private val ghostDateFormatter = DateTimeFormatter.ofPattern("MMM d")
 
@@ -167,7 +168,7 @@ private fun elapsedLabel(ghost: GhostLoad): String = when (ghost) {
 }
 
 @Composable
-private fun Notice(text: String) {
+internal fun Notice(text: String) {
     OrBanner(
         text = text,
         tone = OrBannerTone.Warning,
@@ -176,7 +177,7 @@ private fun Notice(text: String) {
 }
 
 @Composable
-private fun LegendDot(color: Color, label: String) {
+internal fun LegendDot(color: Color, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(OrSpacing.sm)) {
         Box(Modifier.size(OrSpacing.md).background(color, CircleShape))
         Text(text = label, style = OrType.Caption, color = OrColors.OnSurfaceMuted)
@@ -206,7 +207,7 @@ private fun PanelMessage(text: String) {
 }
 
 @Composable
-private fun StandingReadout(standing: GhostStanding) {
+internal fun StandingReadout(standing: GhostStanding) {
     val tone = if (standing.ahead) OrColors.Success else OrColors.Warning
     Column {
         OrEyebrow(if (standing.ghostFinished) "Final vs ghost" else "Vs ghost")
@@ -245,7 +246,7 @@ private fun StandingReadout(standing: GhostStanding) {
     }
 }
 
-private fun toneFor(ahead: Boolean): Color = if (ahead) OrColors.Success else OrColors.Warning
+internal fun toneFor(ahead: Boolean): Color = if (ahead) OrColors.Success else OrColors.Warning
 
 /** The screen's wording, kept apart from the composables so it can be unit-tested. */
 object GhostLabels {
@@ -280,11 +281,20 @@ object GhostLabels {
  * The time axis spans the ghost's ride, and stretches if the rider keeps going past it.
  */
 @Composable
-private fun GhostChart(ghost: GhostTrack?, myPower: List<Int>, modifier: Modifier = Modifier) {
+internal fun GhostChart(
+    ghost: GhostTrack?,
+    myPower: List<Int>,
+    modifier: Modifier = Modifier,
+    /** The time axis is at least this long, for a ride of known length with no ghost yet. */
+    minSpanSec: Int = 0,
+    /** A steady power to hold, drawn as a level dashed line: the straight path to a target output. */
+    targetWatts: Int? = null,
+) {
     val ghostLine = remember(ghost) { ghost?.let { GhostMath.smooth(it.powerSeries()) } ?: FloatArray(0) }
     val myLine = remember(myPower) { GhostMath.smooth(myPower.toIntArray()) }
-    val spanSec = max(max(ghostLine.size, myLine.size), 1)
-    val peak = max(ghostLine.maxOrNull() ?: 0f, myLine.maxOrNull() ?: 0f)
+    val spanSec = max(max(max(ghostLine.size, myLine.size), minSpanSec), 1)
+    val peak = max(max(ghostLine.maxOrNull() ?: 0f, myLine.maxOrNull() ?: 0f), (targetWatts ?: 0).toFloat())
+    val targetColor = OrColors.Info
     val maxValue = niceCeiling(peak.roundToInt())
 
     val myColor = OrColors.Accent
@@ -346,6 +356,19 @@ private fun GhostChart(ghost: GhostTrack?, myPower: List<Int>, modifier: Modifie
             }
             drawPath(path = fill, color = ghostColor.copy(alpha = 0.16f))
             drawPath(path = line, color = ghostColor, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
+        }
+
+        if (targetWatts != null && targetWatts > 0) {
+            val y = yFor(targetWatts.toFloat())
+            drawLine(
+                color = targetColor,
+                start = Offset(0f, y),
+                end = Offset(width, y),
+                strokeWidth = 2.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10.dp.toPx(), 8.dp.toPx())),
+            )
+            val targetPaint = android.graphics.Paint(labelPaint).apply { color = targetColor.toArgb() }
+            drawContext.canvas.nativeCanvas.drawText("Target $targetWatts W", 4.dp.toPx(), y - 6.dp.toPx(), targetPaint)
         }
 
         if (myLine.isNotEmpty()) {
