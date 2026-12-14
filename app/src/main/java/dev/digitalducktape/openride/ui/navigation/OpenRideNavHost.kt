@@ -60,6 +60,7 @@ fun OpenRideNavHost(appContainer: AppContainer) {
         appContainer.visitNavigator.consume(destination)
     }
 
+    dev.digitalducktape.openride.bryan.BryanBackground(appContainer)
     NavHost(
         navController = navController,
         startDestination = Destinations.ProfileSelect,

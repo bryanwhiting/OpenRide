@@ -1,6 +1,7 @@
 package dev.digitalducktape.openride.bryan
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraphBuilder
@@ -17,6 +18,7 @@ import dev.digitalducktape.openride.bryan.trial.TimeTrialOptions
 import dev.digitalducktape.openride.bryan.trial.TimeTrialRideScreen
 import dev.digitalducktape.openride.bryan.trial.TimeTrialRideViewModel
 import dev.digitalducktape.openride.bryan.trial.TimeTrialSetupRoute
+import dev.digitalducktape.openride.bryan.sync.LifeSync
 import dev.digitalducktape.openride.bryan.trial.TimeTrialSetupViewModel
 import dev.digitalducktape.openride.bryan.trial.TimeTrialStore
 import dev.digitalducktape.openride.ui.navigation.Destinations
@@ -29,7 +31,8 @@ import dev.digitalducktape.openride.viewModelFactory
  *
  * 1. `ui/main/TopLevelDestination.kt`: the `Bryan` entry, between History and Settings.
  * 2. `ui/main/MainScaffold.kt`: `composable(BryanNav.Tab) { BryanTab(...) }` in the tab host.
- * 3. `ui/navigation/OpenRideNavHost.kt`: one `bryanGraph(navController, appContainer)` call.
+ * 3. `ui/navigation/OpenRideNavHost.kt`: one `bryanGraph(navController, appContainer)` call,
+ *    and one `BryanBackground(appContainer)` call before the `NavHost`.
  *
  * (Plus the tab list in `TopLevelDestinationTest`.) A new mod is a sub-package here, a tile in
  * [BryanTab] and, if it has full-screen pages, routes in [bryanGraph].
@@ -61,6 +64,13 @@ object BryanNav {
     /** Time trial: the ride itself. */
     const val TrialRide = "$TrialRideBase/{$TrialDurationArg}/{$TrialWarmupArg}/{$TrialTargetArg}"
     fun trialRide(durationMin: Int, warmupMin: Int, targetJoules: Long) = "$TrialRideBase/$durationMin/$warmupMin/$targetJoules"
+}
+
+/** Work that runs for as long as the app does, whatever screen is showing: the sync to Life. */
+@Composable
+fun BryanBackground(appContainer: AppContainer) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { LifeSync.start(context, appContainer) }
 }
 
 /** The Bryan tab's content, for the tab host in `MainScaffold`. */

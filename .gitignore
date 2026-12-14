@@ -20,3 +20,6 @@ docs/superpowers/
 games/.godot/
 games/reports/
 games.pck
+
+# Bryan's fork: where rides are sent and the token for it (bryan/sync/LifeSync.kt); never published
+bryan_sync.json
