@@ -20,7 +20,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import dev.digitalducktape.openride.bryan.ghost.GhostChart
+import dev.digitalducktape.openride.bryan.ghost.GhostCharts
 import dev.digitalducktape.openride.bryan.ghost.GhostLine
 import dev.digitalducktape.openride.bryan.ghost.LegendDot
 import dev.digitalducktape.openride.bryan.ghost.Notice
@@ -41,8 +41,9 @@ import kotlinx.coroutines.launch
 /**
  * A time trial in progress. The big clock counts down: first the warm-up, then the timed effort.
  * During the effort the left side shows the rider against their best at this length (and against
- * the target's steady path, if one was set); the chart shows the best attempt's power, the
- * rider's own line and the target's level line. Once the effort is over the result and its place
+ * the target's steady path, if one was set); the charts show the best attempt's power, the
+ * rider's own line and the target's level line, beside the cumulative output of all three.
+ * Once the effort is over the result and its place
  * on the board stay up while the ride carries on as a cool-down.
  */
 @Composable
@@ -128,7 +129,7 @@ fun TimeTrialRideContent(
                 Spacer(Modifier.weight(1f))
             }
 
-            Column(modifier = Modifier.weight(3f).fillMaxHeight()) {
+            Column(modifier = Modifier.weight(4f).fillMaxHeight()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -144,11 +145,13 @@ fun TimeTrialRideContent(
                     }
                     OrAccentButton(text = "End ride", onClick = onEndRide)
                 }
-                GhostChart(
+                GhostCharts(
                     ghost = uiState.bestGhost,
                     myPower = uiState.effortPower,
                     minSpanSec = uiState.durationMin * 60,
                     targetWatts = uiState.target?.targetWatts,
+                    targetKj = uiState.target?.targetKj,
+                    targetSpanSec = uiState.durationMin * 60,
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(top = OrSpacing.md),
                 )
             }

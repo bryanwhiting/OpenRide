@@ -57,7 +57,8 @@ import kotlin.math.roundToInt
 /**
  * A ride against a past ride (the "ghost"). Left: the timer and where the rider stands, in
  * output and in time, plus what they are trending toward. Right: the ghost's power over its
- * whole ride with the rider's own line drawn over it as they go. The shared [RideMetricsBar]
+ * whole ride with the rider's own line drawn over it as they go, beside the output both add
+ * up to. The shared [RideMetricsBar]
  * runs along the bottom, as on the plain in-ride screen.
  */
 @Composable
@@ -129,7 +130,7 @@ fun GhostRideContent(
                 Spacer(Modifier.weight(1f))
             }
 
-            Column(modifier = Modifier.weight(3f).fillMaxHeight()) {
+            Column(modifier = Modifier.weight(4f).fillMaxHeight()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -142,7 +143,7 @@ fun GhostRideContent(
                     OrAccentButton(text = "End ride", onClick = onEndRide)
                 }
                 val track = (uiState.ghost as? GhostLoad.Ready)?.track
-                GhostChart(
+                GhostCharts(
                     ghost = track,
                     myPower = uiState.myPower,
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(top = OrSpacing.md),

@@ -158,6 +158,17 @@ object GhostMath {
         )
     }
 
+    /** The running output in kJ: entry `i` is everything produced through second `i`. */
+    fun cumulativeKj(power: IntArray): FloatArray {
+        val out = FloatArray(power.size)
+        var joules = 0L
+        for (i in power.indices) {
+            joules += power[i]
+            out[i] = joules / 1000f
+        }
+        return out
+    }
+
     /**
      * Trailing moving average over [window] seconds (fewer at the start). The live line and the
      * ghost's line use the same one, so they lag by the same amount and stay comparable.
