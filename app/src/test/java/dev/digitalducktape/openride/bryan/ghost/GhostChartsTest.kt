@@ -30,4 +30,19 @@ class GhostChartsTest {
         assertEquals("45.2 kJ", GhostChartLabels.cumulative(45.24, null))
         assertEquals("45.2 / 100 kJ", GhostChartLabels.cumulative(45.24, 100.0))
     }
+
+    @Test
+    fun `the pace is the target's when one is set and the ghost's average otherwise`() {
+        val ghost = GhostTrack(rideId = 1, startEpochMs = 0, powerBySec = IntArray(600) { 200 })
+        assertEquals(GhostPace(250, 150.0, 600, "Target"), GhostPace.of(ghost, 250, 150.0, 600))
+        assertEquals(GhostPace(200, 120.0, 600, "Ghost avg"), GhostPace.of(ghost, null, null, 0))
+        assertEquals(null, GhostPace.of(null, null, null, 0))
+        assertEquals(null, GhostPace.of(GhostTrack(1, 0, IntArray(60)), null, null, 0))
+    }
+
+    @Test
+    fun `output axis labels keep a decimal only on small scales`() {
+        assertEquals("61 kJ", GhostChartLabels.axisKj(61.4f))
+        assertEquals("2.5 kJ", GhostChartLabels.axisKj(2.5f))
+    }
 }

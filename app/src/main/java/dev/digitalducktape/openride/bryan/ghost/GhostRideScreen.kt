@@ -138,6 +138,7 @@ fun GhostRideContent(
                 ) {
                     LegendDot(OrColors.Accent, "You")
                     LegendDot(GhostLine, "Ghost")
+                    if (uiState.ghost is GhostLoad.Ready) LegendDot(OrColors.Info, "Ghost's average pace")
                     Spacer(Modifier.weight(1f))
                     OrSecondaryButton(text = if (ride.isPaused) "Resume" else "Pause", onClick = onTogglePause)
                     OrAccentButton(text = "End ride", onClick = onEndRide)
@@ -290,6 +291,8 @@ internal fun GhostChart(
     minSpanSec: Int = 0,
     /** A steady power to hold, drawn as a level dashed line: the straight path to a target output. */
     targetWatts: Int? = null,
+    /** What that line is called on the chart. */
+    paceLabel: String = "Target",
 ) {
     val ghostLine = remember(ghost) { ghost?.let { GhostMath.smooth(it.powerSeries()) } ?: FloatArray(0) }
     val myLine = remember(myPower) { GhostMath.smooth(myPower.toIntArray()) }
@@ -369,7 +372,7 @@ internal fun GhostChart(
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(10.dp.toPx(), 8.dp.toPx())),
             )
             val targetPaint = android.graphics.Paint(labelPaint).apply { color = targetColor.toArgb() }
-            drawContext.canvas.nativeCanvas.drawText("Target $targetWatts W", 4.dp.toPx(), y - 6.dp.toPx(), targetPaint)
+            drawContext.canvas.nativeCanvas.drawText("$paceLabel $targetWatts W", 4.dp.toPx(), y - 6.dp.toPx(), targetPaint)
         }
 
         if (myLine.isNotEmpty()) {

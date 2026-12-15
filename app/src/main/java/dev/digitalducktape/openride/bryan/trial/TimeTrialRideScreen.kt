@@ -143,7 +143,11 @@ fun TimeTrialRideContent(
                 ) {
                     LegendDot(OrColors.Accent, "You")
                     if (uiState.bestGhost != null) LegendDot(GhostLine, "Your best")
-                    if (uiState.target != null) LegendDot(OrColors.Info, "Target")
+                    if (uiState.target != null) {
+                        LegendDot(OrColors.Info, "Target")
+                    } else if (uiState.bestGhost != null) {
+                        LegendDot(OrColors.Info, "Best's average pace")
+                    }
                     Spacer(Modifier.weight(1f))
                     // No pausing the clock mid-effort; a trial is one continuous effort.
                     if (phase !is TrialPhase.Effort) {

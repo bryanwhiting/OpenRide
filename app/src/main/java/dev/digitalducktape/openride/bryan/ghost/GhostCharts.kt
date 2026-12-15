@@ -25,8 +25,6 @@ import dev.digitalducktape.openride.ui.designsystem.OrColors
 import dev.digitalducktape.openride.ui.designsystem.OrSpacing
 import dev.digitalducktape.openride.ui.designsystem.OrType
 import dev.digitalducktape.openride.ui.designsystem.component.OrEyebrow
-import dev.digitalducktape.openride.ui.ride.niceCeiling
-import kotlin.math.ceil
 import kotlin.math.max
 
 /**
@@ -48,6 +46,7 @@ internal fun GhostCharts(
     targetSpanSec: Int = 0,
 ) {
     val myKj = remember(myPower) { myPower.sumOf { it.toLong() } / 1000.0 }
+    val pace = remember(ghost, targetWatts, targetKj, targetSpanSec) { GhostPace.of(ghost, targetWatts, targetKj, targetSpanSec) }
     Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(OrSpacing.lg)) {
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
             ChartHeadline(
@@ -59,7 +58,8 @@ internal fun GhostCharts(
                 ghost = ghost,
                 myPower = myPower,
                 minSpanSec = minSpanSec,
-                targetWatts = targetWatts,
+                targetWatts = pace?.watts,
+                paceLabel = pace?.label ?: "Target",
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(top = OrSpacing.sm),
             )
         }
@@ -73,8 +73,8 @@ internal fun GhostCharts(
                 ghost = ghost,
                 myPower = myPower,
                 minSpanSec = minSpanSec,
-                targetKj = targetKj,
-                targetSpanSec = targetSpanSec,
+                targetKj = pace?.kj,
+                targetSpanSec = pace?.spanSec ?: 0,
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(top = OrSpacing.sm),
             )
         }
@@ -89,6 +89,23 @@ private fun ChartHeadline(label: String, value: String, color: Color) {
     }
 }
 
+/**
+ * The steady pace both charts draw: a level line at [watts] on the power chart and a straight
+ * line from zero to [kj] at [spanSec] on the output chart. It is the target's pace when a target
+ * is set, and otherwise the ghost's own average, so there is always a line to ride to.
+ */
+data class GhostPace(val watts: Int, val kj: Double, val spanSec: Int, val label: String) {
+    companion object {
+        fun of(ghost: GhostTrack?, targetWatts: Int?, targetKj: Double?, targetSpanSec: Int): GhostPace? = when {
+            targetWatts != null && targetKj != null && targetKj > 0.0 && targetSpanSec > 0 ->
+                GhostPace(targetWatts, targetKj, targetSpanSec, "Target")
+            ghost != null && ghost.durationSec > 0 && ghost.totalJoules > 0 ->
+                GhostPace((ghost.totalJoules / ghost.durationSec).toInt(), ghost.totalKj, ghost.durationSec, "Ghost avg")
+            else -> null
+        }
+    }
+}
+
 /** The charts' wording, kept apart from the composables so it can be unit-tested. */
 object GhostChartLabels {
     /** The rider's power right now, smoothed the way the line is. */
@@ -98,6 +115,9 @@ object GhostChartLabels {
         return window.sum() / window.size
     }
 
+    /** An output-axis label: whole kJ, or one decimal on a short ride's small scale. */
+    fun axisKj(value: Float): String = if (value >= 10f) "%.0f kJ".format(value) else "%.1f kJ".format(value)
+
     /** Output so far, and the target it is counting toward when there is one. */
     fun cumulative(myKj: Double, targetKj: Double?): String =
         if (targetKj == null) "%.1f kJ".format(myKj) else "%.1f / %.0f kJ".format(myKj, targetKj)
@@ -105,9 +125,10 @@ object GhostChartLabels {
 
 /**
  * Output over time. The ghost's running total is a muted filled line, the rider's own total is
- * drawn over it in their accent, and a target is a dashed straight line from zero to its total:
+ * drawn over it in their accent, and the pace is a dashed straight line from zero to its total:
  * above the line is ahead of the steady pace, below it is behind. The time axis matches
- * [GhostChart]'s, so the two read across.
+ * [GhostChart]'s, so the two read across; the output axis is this chart's own, fitted to the
+ * highest total so the pace line runs corner to corner.
  */
 @Composable
 internal fun CumulativeChart(
@@ -123,7 +144,7 @@ internal fun CumulativeChart(
     val spanSec = max(max(max(ghostLine.size, myLine.size), minSpanSec), 1)
     val hasTarget = targetKj != null && targetKj > 0.0 && targetSpanSec > 0
     val peak = max(max(ghostLine.lastOrNull() ?: 0f, myLine.lastOrNull() ?: 0f), if (hasTarget) targetKj!!.toFloat() else 0f)
-    val maxValue = niceCeiling(max(ceil(peak).toInt(), 1))
+    val maxValue = max(peak, 1f)
 
     val myColor = OrColors.Accent
     val ghostColor = GhostLine
@@ -148,10 +169,10 @@ internal fun CumulativeChart(
 
         for (step in 0..4) {
             val value = maxValue * step / 4
-            val y = yFor(value.toFloat())
+            val y = yFor(value)
             drawLine(color = gridColor, start = Offset(0f, y), end = Offset(width, y), strokeWidth = 1f)
             if (step > 0) {
-                val label = "$value kJ"
+                val label = GhostChartLabels.axisKj(value)
                 // On the left: the lines climb to the right, so the right edge is where they end.
                 drawContext.canvas.nativeCanvas.drawText(label, 4.dp.toPx(), y - 4.dp.toPx(), labelPaint)
             }
