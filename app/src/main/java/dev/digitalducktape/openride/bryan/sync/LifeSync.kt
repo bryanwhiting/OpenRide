@@ -5,6 +5,7 @@ import android.util.Log
 import dev.digitalducktape.openride.AppContainer
 import dev.digitalducktape.openride.bryan.trial.TimeTrialStore
 import dev.digitalducktape.openride.bryan.trial.TrialResult
+import dev.digitalducktape.openride.core.backup.BackupSnapshot
 import dev.digitalducktape.openride.core.data.Ride
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,8 +39,13 @@ data class SyncRide(
     val maxPower: Int,
 )
 
+/**
+ * [backup] is OpenRide's own backup format, so Life can hand the whole history back as a file the
+ * Profile tab's Restore takes. Every profile and ride row travels each time (they are small); the
+ * per-second samples and game results only for rides Life has not yet taken ([LifeSyncPayload.backup]).
+ */
 @Serializable
-data class SyncBody(val rides: List<SyncRide>, val trials: List<TrialResult>)
+data class SyncBody(val rides: List<SyncRide>, val trials: List<TrialResult>, val backup: BackupSnapshot? = null)
 
 /** What goes in a sync, apart from the sending of it, so it can be unit-tested. */
 object LifeSyncPayload {
@@ -50,13 +56,33 @@ object LifeSyncPayload {
      * Peloton account carry no power readings ([Ride.maxPower] is 0) and are left out: they were
      * never ridden here, and Life may already have them.
      */
-    fun body(rides: List<Ride>, trials: List<TrialResult>): SyncBody = SyncBody(
+    fun body(rides: List<Ride>, trials: List<TrialResult>, backup: BackupSnapshot? = null): SyncBody = SyncBody(
         rides = rides
             .filter { it.maxPower > 0 && it.durationSec > 0 }
             .sortedBy { it.startEpochMs }
             .map { SyncRide(it.profileId, it.startEpochMs, it.durationSec, it.outputKj, it.avgPower, it.maxPower) },
         trials = trials,
+        backup = backup,
     )
+
+    /** A ride's lasting name, the same on the bike and in Life: ids can change across a restore, this can't. */
+    fun rideKey(profileId: Long, startEpochMs: Long) = "$profileId:$startEpochMs"
+
+    /**
+     * The whole [snapshot] minus profile photos, with samples and game results kept only for rides
+     * whose key is not in [delivered] (those Life already has in full).
+     */
+    fun backup(snapshot: BackupSnapshot, delivered: Set<String>): BackupSnapshot {
+        val owed = snapshot.rides.filter { rideKey(it.profileId, it.startEpochMs) !in delivered }.map { it.id }.toSet()
+        return snapshot.copy(
+            profiles = snapshot.profiles.map { it.copy(avatarPhotoBase64 = null) },
+            samples = snapshot.samples.filter { it.rideId in owed },
+            gameResults = snapshot.gameResults.filter { it.rideId in owed },
+        )
+    }
+
+    /** The keys of every ride in [backup]: after Life takes it, all of them are delivered. */
+    fun keys(backup: BackupSnapshot): Set<String> = backup.rides.map { rideKey(it.profileId, it.startEpochMs) }.toSet()
 
     fun encode(body: SyncBody): String = json.encodeToString(body)
 
@@ -88,6 +114,10 @@ object LifeSyncPayload {
 object LifeSync {
     private const val TAG = "BryanLifeSync"
     private const val ASSET = "bryan_sync.json"
+    private const val PREFS = "bryan_life_sync"
+
+    /** Keys of the rides whose samples Life has taken ([LifeSyncPayload.rideKey]). */
+    private const val DELIVERED = "delivered_rides"
     private const val CONNECT_TIMEOUT_MS = 4_000
     private const val READ_TIMEOUT_MS = 20_000
 
@@ -111,30 +141,38 @@ object LifeSync {
             return
         }
         val store = TimeTrialStore.get(app)
+        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         scope.launch {
             store.load()
             appContainer.activeProfile.filterNotNull()
                 .flatMapLatest { appContainer.rideRepository.observeHistory(it.id) }
-                .combine(store.results) { rides, trials -> LifeSyncPayload.body(rides, trials) }
-                .collectLatest { body ->
+                .combine(store.results) { rides, trials -> rides to trials }
+                .collectLatest { (rides, trials) ->
                     delay(SETTLE_MS)
-                    send(config, body)
+                    val delivered = prefs.getStringSet(DELIVERED, emptySet()).orEmpty()
+                    val backup = runCatching { LifeSyncPayload.backup(appContainer.backupRepository.createSnapshot(), delivered) }
+                        .onFailure { Log.w(TAG, "Couldn't read the rides for Life's backup: ${it.message}") }
+                        .getOrNull()
+                    if (send(config, LifeSyncPayload.body(rides, trials, backup)) && backup != null) {
+                        prefs.edit().putStringSet(DELIVERED, delivered + LifeSyncPayload.keys(backup)).apply()
+                    }
                 }
         }
     }
 
-    /** Tries until it gets through or runs out of retries; a newer change cancels and replaces it. */
-    private suspend fun send(config: LifeSyncConfig, body: SyncBody) {
-        if (body.rides.isEmpty() && body.trials.isEmpty()) return
+    /** Tries until it gets through or runs out of retries; a newer change cancels and replaces it. True once Life took it. */
+    private suspend fun send(config: LifeSyncConfig, body: SyncBody): Boolean {
+        if (body.rides.isEmpty() && body.trials.isEmpty() && body.backup?.rides.isNullOrEmpty()) return false
         val payload = LifeSyncPayload.encode(body).toByteArray(Charsets.UTF_8)
         for (wait in listOf(0L) + RETRY_AFTER_MS) {
             delay(wait)
             if (config.hosts.any { post(it, config, payload) }) {
-                Log.i(TAG, "Sent ${body.rides.size} ride(s), ${body.trials.size} trial(s)")
-                return
+                Log.i(TAG, "Sent ${body.rides.size} ride(s), ${body.trials.size} trial(s), ${body.backup?.samples?.size ?: 0} sample(s)")
+                return true
             }
         }
         Log.w(TAG, "Could not reach Life; will try again after the next ride")
+        return false
     }
 
     /**
