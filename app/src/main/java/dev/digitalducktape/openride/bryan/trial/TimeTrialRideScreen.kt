@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -36,7 +37,12 @@ import dev.digitalducktape.openride.ui.designsystem.component.OrEyebrow
 import dev.digitalducktape.openride.ui.designsystem.component.OrSecondaryButton
 import dev.digitalducktape.openride.ui.ride.RideMetricsBar
 import dev.digitalducktape.openride.ui.ride.ShowSummaryWhenFinished
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * A time trial in progress. The big clock counts down: first the warm-up, then the timed effort.
@@ -144,6 +150,7 @@ fun TimeTrialRideContent(
                         OrSecondaryButton(text = if (ride.isPaused) "Resume" else "Pause", onClick = onTogglePause)
                     }
                     OrAccentButton(text = "End ride", onClick = onEndRide)
+                    TrialClock(phase, uiState.durationMin)
                 }
                 GhostCharts(
                     ghost = uiState.bestGhost,
@@ -158,6 +165,27 @@ fun TimeTrialRideContent(
         }
 
         RideMetricsBar(uiState = ride, translucent = false)
+    }
+}
+
+/**
+ * The time of day in the screen's top-right corner, with the time the timed effort will end
+ * under it. It ticks by itself, so the finish time keeps moving back while the ride is paused.
+ */
+@Composable
+private fun TrialClock(phase: TrialPhase, durationMin: Int) {
+    val nowMs by produceState(System.currentTimeMillis()) {
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(1_000)
+        }
+    }
+    val zone = ZoneId.systemDefault()
+    Column(horizontalAlignment = Alignment.End) {
+        Text(text = TrialLabels.timeOfDay(nowMs, zone), style = OrType.Subtitle, color = OrColors.OnBackground)
+        TrialLabels.endsAt(phase, durationMin, nowMs, zone)?.let {
+            Text(text = it, style = OrType.Caption, color = OrColors.OnSurfaceMuted)
+        }
     }
 }
 
@@ -256,6 +284,23 @@ object TrialLabels {
         is TrialPhase.Warmup -> "Warm-up · $durationMin min trial next"
         is TrialPhase.Effort -> "Remaining · $durationMin min trial"
         TrialPhase.Done -> "Cool-down · trial done"
+    }
+
+    private val timeOfDayFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+
+    fun timeOfDay(epochMs: Long, zone: ZoneId): String = timeOfDayFormatter.format(Instant.ofEpochMilli(epochMs).atZone(zone))
+
+    /**
+     * When the timed effort will be over, as a time of day: what is left of the warm-up plus the
+     * whole effort, or what is left of the effort. `null` once it is done.
+     */
+    fun endsAt(phase: TrialPhase, durationMin: Int, nowMs: Long, zone: ZoneId): String? {
+        val leftSec = when (phase) {
+            is TrialPhase.Warmup -> phase.remainingSec + durationMin * 60
+            is TrialPhase.Effort -> phase.remainingSec
+            TrialPhase.Done -> return null
+        }
+        return "Trial ends ${timeOfDay(nowMs + leftSec * 1000L, zone)}"
     }
 
     /** What the rider is up against, shown during the warm-up. */

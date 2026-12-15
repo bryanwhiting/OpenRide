@@ -183,4 +183,15 @@ class TimeTrialTest {
         store.add(attempt(200))
         assertEquals(1, TimeTrialStore(file, Dispatchers.Unconfined).load().size)
     }
+
+    @Test
+    fun `the finish time of day counts the rest of the warm-up and the whole effort`() {
+        val zone = java.time.ZoneOffset.UTC
+        val sevenAm = 7 * 3_600_000L
+        assertEquals("7:00 AM", TrialLabels.timeOfDay(sevenAm, zone))
+        assertEquals("Trial ends 7:22 AM", TrialLabels.endsAt(TrialPhase.Warmup(remainingSec = 120), 20, sevenAm, zone))
+        assertEquals("Trial ends 7:05 AM", TrialLabels.endsAt(TrialPhase.Effort(doneSec = 900, remainingSec = 300), 20, sevenAm, zone))
+        assertEquals("Trial ends 12:01 PM", TrialLabels.endsAt(TrialPhase.Effort(doneSec = 0, remainingSec = 60), 1, 12 * 3_600_000L, zone))
+        assertEquals(null, TrialLabels.endsAt(TrialPhase.Done, 20, sevenAm, zone))
+    }
 }
