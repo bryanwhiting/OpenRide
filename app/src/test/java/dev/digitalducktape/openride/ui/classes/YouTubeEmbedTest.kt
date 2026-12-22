@@ -35,6 +35,17 @@ class YouTubeEmbedTest {
         // Video completion → auto-end the workout (via the injected JS interface).
         assertTrue(html.contains("YT.PlayerState.ENDED"))
         assertTrue(html.contains("${YouTubeEmbed.BRIDGE_NAME}.onVideoEnded()"))
+        // Direct YouTube play/pause taps sync back into ride state (debounced + visibility-gated).
+        assertTrue(html.contains("YT.PlayerState.PAUSED"))
+        assertTrue(html.contains("${YouTubeEmbed.BRIDGE_NAME}.onPlayerPaused()"))
+        assertTrue(html.contains("${YouTubeEmbed.BRIDGE_NAME}.onPlayerResumed()"))
+        assertTrue(html.contains("pauseIgnoreUntil = alreadyPaused ? 0 : Date.now() + 1200;"))
+        assertTrue(html.contains("resumeIgnoreUntil = alreadyPlaying ? 0 : Date.now() + 1200;"))
+        assertTrue(html.contains("if (!pauseConfirmed || Date.now() < pauseIgnoreUntil"))
+        assertTrue(html.contains("if (e.target !== player) { return; }"))
+        assertTrue(html.contains("function openrideSyncMuted(muted)"))
+        assertTrue(html.contains("${YouTubeEmbed.BRIDGE_NAME}.onPlayerMutedChanged(mutedNow)"))
+        assertTrue(html.contains("document.visibilityState === 'visible'"))
     }
 
     @Test(expected = IllegalArgumentException::class)
@@ -127,5 +138,24 @@ class YouTubeEmbedTest {
         assertTrue(html.contains("onError: function (e)"))
         assertTrue(html.contains("window.OpenRideBridge.onPlayerError(e.data)"))
         assertTrue(html.contains("window.OpenRideBridge.onDuration(e.target.getDuration())"))
+    }
+
+    @Test
+    fun `captions are left to YouTube by default`() {
+        val html = YouTubeEmbed.html("dQw4w9WgXcQ")
+        assertTrue(html.contains("var hideCaptions = false;"))
+    }
+
+    @Test
+    fun `hiding captions clears the active track, unloads captions, and sweeps late-loading ASR tracks`() {
+        val html = YouTubeEmbed.html("dQw4w9WgXcQ", hideCaptions = true)
+        assertTrue(html.contains("var hideCaptions = true;"))
+        assertTrue(html.contains("setOption('captions', 'track', {})"))
+        assertTrue(html.contains("unloadModule('captions')"))
+        assertTrue(html.contains("onApiChange"))
+        assertTrue(html.contains("scheduleCaptionSweeps(e.target)"))
+        assertTrue(html.contains("if (finishWindow) { captionsDropped = true; }"))
+        assertTrue(html.contains("clearCaptionTimers()"))
+        assertTrue(html.contains("hasPlayed = true;"))
     }
 }

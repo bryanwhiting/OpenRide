@@ -11,6 +11,7 @@ import org.junit.After
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -363,7 +364,79 @@ class DatabaseMigrationTest {
     }
 
     @Test
-    fun `a version-1 database migrates to the schema Room expects at version 8`() = runTest {
+    fun `migrate 8 to 9 gives every ride and profile its own uuid, keeping their data`() {
+        val db = openV1Database()
+        listOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+            .forEach { it.migrate(db) }
+        db.execSQL("INSERT INTO profiles (id, name, avatarEmoji, avatarColor, weightKg, ftp) VALUES (1, 'Ed', '🚴', 0, NULL, 200)")
+        db.execSQL("INSERT INTO profiles (id, name, avatarEmoji, avatarColor, weightKg, ftp) VALUES (2, 'Jo', '🚴', 0, NULL, 180)")
+        for (id in 1..3) {
+            db.execSQL(
+                "INSERT INTO rides (id, profileId, startEpochMs, durationSec, avgCadence, maxCadence, avgPower, maxPower, " +
+                    "avgResistance, outputKj, calories) VALUES ($id, 1, $id, 1200, 80, 90, 150, 200, 40, 180.0, 173)",
+            )
+        }
+
+        MIGRATION_8_9.migrate(db)
+
+        for ((table, count) in listOf("rides" to 3, "profiles" to 2)) {
+            val uuids = db.query("SELECT uuid FROM $table").use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+            assertEquals(table, count, uuids.toSet().size)
+            uuids.forEach { assertEquals(it, it, java.util.UUID.fromString(it).toString()) }
+        }
+        db.query("SELECT durationSec FROM rides WHERE id = 2").use {
+            it.moveToFirst()
+            assertEquals(1200, it.getInt(0))
+        }
+        // The unique index is there: a duplicate is refused.
+        val first = db.query("SELECT uuid FROM rides WHERE id = 1").use { it.moveToFirst(); it.getString(0) }
+        val duplicate = runCatching { db.execSQL("UPDATE rides SET uuid = ? WHERE id = 2", arrayOf<Any>(first)) }
+        assertTrue(duplicate.isFailure)
+    }
+
+    @Test
+    fun `migrate 9 to 10 adds nullable birthYear and maxHeartRateBpm columns without losing rows`() {
+        val db = openV1Database()
+        listOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+            .forEach { it.migrate(db) }
+        db.execSQL(
+            "INSERT INTO profiles (id, name, avatarEmoji, avatarColor, weightKg, ftp, uuid) " +
+                "VALUES (1, 'Ed', '🚴', 0, 80.0, 220, 'p-uuid-1')",
+        )
+        db.execSQL(
+            "INSERT INTO rides (id, profileId, startEpochMs, durationSec, avgCadence, maxCadence, avgPower, maxPower, " +
+                "avgResistance, outputKj, calories, uuid) VALUES (1, 1, 1700000000000, 1200, 80, 90, 150, 200, 40, 180.0, 173, 'r-uuid-1')",
+        )
+
+        MIGRATION_9_10.migrate(db)
+
+        db.query("SELECT name, birthYear, maxHeartRateBpm FROM profiles WHERE id = 1").use {
+            assertEquals(true, it.moveToFirst())
+            assertEquals("Ed", it.getString(0))
+            assertTrue(it.isNull(1))
+            assertTrue(it.isNull(2))
+        }
+        db.query("SELECT durationSec, maxHeartRateBpm FROM rides WHERE id = 1").use {
+            assertEquals(true, it.moveToFirst())
+            assertEquals(1200, it.getInt(0))
+            assertTrue(it.isNull(1))
+        }
+
+        db.execSQL("UPDATE profiles SET birthYear = 1986, maxHeartRateBpm = 190 WHERE id = 1")
+        db.execSQL("UPDATE rides SET maxHeartRateBpm = 190 WHERE id = 1")
+        db.query("SELECT birthYear, maxHeartRateBpm FROM profiles WHERE id = 1").use {
+            assertEquals(true, it.moveToFirst())
+            assertEquals(1986, it.getInt(0))
+            assertEquals(190, it.getInt(1))
+        }
+        db.query("SELECT maxHeartRateBpm FROM rides WHERE id = 1").use {
+            assertEquals(true, it.moveToFirst())
+            assertEquals(190, it.getInt(0))
+        }
+    }
+
+    @Test
+    fun `a version-1 database migrates to the schema Room expects at version 10`() = runTest {
         val name = "migration-chain-test.db"
         context.deleteDatabase(name)
         openV1Database(name).execSQL(
@@ -376,13 +449,19 @@ class DatabaseMigrationTest {
         // Room validates every table against its entities on open, so a migration that misses
         // a column, an index or a foreign key fails here.
         val room = Room.databaseBuilder(context, OpenRideDatabase::class.java, name)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+            .addMigrations(
+                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
+                MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
+            )
             .allowMainThreadQueries()
             .build()
         try {
             val profile = room.profileDao().getById(1)
             assertEquals("Ed", profile?.name)
             assertNull(profile?.headCalibration)
+            assertNull(profile?.birthYear)
+            assertNull(profile?.maxHeartRateBpm)
+            assertTrue(profile!!.uuid.isNotEmpty())
             assertEquals(emptyList<GameResult>(), room.gameResultDao().getAllOnce())
         } finally {
             room.close()
@@ -412,7 +491,10 @@ class DatabaseMigrationTest {
         helper = null
 
         val room = Room.databaseBuilder(context, OpenRideDatabase::class.java, name)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+            .addMigrations(
+                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
+                MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
+            )
             .allowMainThreadQueries()
             .build()
         try {

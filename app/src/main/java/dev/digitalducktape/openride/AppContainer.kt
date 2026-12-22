@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import dev.digitalducktape.openride.core.telemetry.OwnMusicSignal
 import dev.digitalducktape.openride.core.telemetry.OverlayUse
 import dev.digitalducktape.openride.core.telemetry.RideTelemetryTracker
+import java.time.Instant
 import java.time.ZoneId
 import androidx.room.Room
 import dev.digitalducktape.openride.core.backup.AutoBackupManager
@@ -31,7 +32,9 @@ import dev.digitalducktape.openride.core.camera.HeadTracker
 import dev.digitalducktape.openride.core.camera.HeadTrackerState
 import dev.digitalducktape.openride.core.camera.UnavailableReason
 import dev.digitalducktape.openride.core.content.ChannelHandleResolver
+import dev.digitalducktape.openride.core.content.ClassCaptionsSettings
 import dev.digitalducktape.openride.core.content.ContentSourceRepository
+import dev.digitalducktape.openride.core.content.SharedPrefsClassCaptionsSettings
 import dev.digitalducktape.openride.core.content.YouTubeContentRepository
 import dev.digitalducktape.openride.core.data.MIGRATION_1_2
 import dev.digitalducktape.openride.core.data.MIGRATION_2_3
@@ -40,6 +43,13 @@ import dev.digitalducktape.openride.core.data.MIGRATION_4_5
 import dev.digitalducktape.openride.core.data.MIGRATION_5_6
 import dev.digitalducktape.openride.core.data.MIGRATION_6_7
 import dev.digitalducktape.openride.core.data.MIGRATION_7_8
+import dev.digitalducktape.openride.core.data.MIGRATION_8_9
+import dev.digitalducktape.openride.core.data.MIGRATION_9_10
+import dev.digitalducktape.openride.core.webhook.DefaultWebhookTransport
+import dev.digitalducktape.openride.core.webhook.RideWebhook
+import dev.digitalducktape.openride.core.webhook.WebhookSender
+import dev.digitalducktape.openride.core.webhook.WebhookSettingsStore
+import dev.digitalducktape.openride.core.webhook.WorkManagerWebhookQueue
 import dev.digitalducktape.openride.core.data.OpenRideDatabase
 import dev.digitalducktape.openride.core.data.ProfileHeadCalibrationStore
 import dev.digitalducktape.openride.core.data.ProfileRepository
@@ -47,11 +57,15 @@ import dev.digitalducktape.openride.core.data.RideRepository
 import dev.digitalducktape.openride.core.heartrate.AndroidBleScanner
 import dev.digitalducktape.openride.core.heartrate.BleHeartRateDataSource
 import dev.digitalducktape.openride.core.heartrate.BleScanner
+import dev.digitalducktape.openride.core.heartrate.DirConHeartRateDataSource
 import dev.digitalducktape.openride.core.heartrate.HeartRateManager
 import dev.digitalducktape.openride.core.heartrate.strapWanted
 import dev.digitalducktape.openride.core.profile.ActiveProfileHolder
 import dev.digitalducktape.openride.core.profile.AvatarPhotoStore
+import dev.digitalducktape.openride.core.ride.AutoPauseSettings
 import dev.digitalducktape.openride.core.ride.RideSessionManager
+import dev.digitalducktape.openride.core.ride.SharedPrefsAutoPauseSettings
+import dev.digitalducktape.openride.core.ride.effectiveMaxHeartRateBpm
 import dev.digitalducktape.openride.core.route.RouteHolder
 import dev.digitalducktape.openride.core.telemetry.AptabaseTelemetry
 import dev.digitalducktape.openride.core.telemetry.ClassRideTelemetry
@@ -88,6 +102,7 @@ import dev.digitalducktape.openride.core.sensor.MockBikeDataSource
 import java.io.File
 import dev.digitalducktape.openride.core.data.Profile
 import dev.digitalducktape.openride.core.sensor.offlineFor
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -130,7 +145,7 @@ class AppContainer(private val applicationContext: Context) {
             applicationContext,
             OpenRideDatabase::class.java,
             OpenRideDatabase.DATABASE_NAME,
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10).build()
     }
 
     /** Rider avatar photos on disk (camera capture feature); paths live on [dev.digitalducktape.openride.core.data.Profile.avatarPhotoPath]. */
@@ -139,7 +154,7 @@ class AppContainer(private val applicationContext: Context) {
     }
 
     val profileRepository: ProfileRepository by lazy {
-        ProfileRepository(database.profileDao())
+        ProfileRepository(database.profileDao(), onProfileDeleted = { webhookSettings.clear(it.uuid) })
     }
 
     /**
@@ -159,7 +174,10 @@ class AppContainer(private val applicationContext: Context) {
 
     /** Whole-database backup/restore to one shareable file (PRD P1-8, T15). */
     val backupRepository: BackupRepository by lazy {
-        BackupRepository(database, database.profileDao(), database.rideDao(), avatarPhotoStore, database.gameResultDao())
+        BackupRepository(
+            database, database.profileDao(), database.rideDao(), avatarPhotoStore, database.gameResultDao(),
+            onProfilesReplaced = webhookSettings::retainOnly,
+        )
     }
 
     /**
@@ -187,7 +205,20 @@ class AppContainer(private val applicationContext: Context) {
 
     val bikeDataSource: BikeDataSource by lazy {
         if (BuildConfig.USE_REAL_BIKE_SENSOR) {
-            AffernetBikeDataSource(applicationContext, containerScope, telemetry).also { it.start() }
+            AffernetBikeDataSource(
+                context = applicationContext,
+                scope = containerScope,
+                // The strap's rule fits the board too: hold it while OpenRide is in front or a ride
+                // records, else Peloton's own app can't read the bike (DirectBikeDataSource).
+                boardWanted = strapWanted(
+                    foreground = ProcessLifecycleOwner.get().lifecycle.currentStateFlow
+                        .map { it.isAtLeast(Lifecycle.State.STARTED) },
+                    // Read on first collection: rideSessionManager takes this source.
+                    rideActive = flow { emitAll(rideSessionManager.isRideActive) },
+                    grace = 5.seconds,
+                ),
+                telemetry = telemetry,
+            ).also { it.start() }
         } else {
             MockBikeDataSource(scope = containerScope)
         }
@@ -208,8 +239,34 @@ class AppContainer(private val applicationContext: Context) {
             rideRepository = rideRepository,
             scope = containerScope,
             heartRateBpm = heartRateManager.bpm,
+            autoPauseEnabled = { autoPauseSettings.enabled.value },
             telemetry = telemetry,
             rideTracker = rideSessionTracker,
+            onRideSaved = rideWebhook::onRideSaved,
+            maxHeartRateBpm = { id, startEpochMs ->
+                val profile = activeProfile.value?.takeIf { it.id == id } ?: profileRepository.getProfile(id)
+                val rideYear = Instant.ofEpochMilli(startEpochMs).atZone(ZoneId.systemDefault()).year
+                profile?.effectiveMaxHeartRateBpm(rideYear)
+            },
+        )
+    }
+
+    /** Per-rider ride webhook settings (#105), kept out of every backup. */
+    val webhookSettings: WebhookSettingsStore by lazy { WebhookSettingsStore(applicationContext) }
+
+    /** The opt-in ride webhook (#105): queues each saved ride for riders who turned it on. */
+    val rideWebhook: RideWebhook by lazy {
+        RideWebhook(
+            settings = webhookSettings,
+            rideDao = database.rideDao(),
+            profileDao = database.profileDao(),
+            sender = WebhookSender(
+                transport = DefaultWebhookTransport(),
+                appVersion = BuildConfig.VERSION_NAME,
+                installId = webhookSettings::installId,
+            ),
+            queue = WorkManagerWebhookQueue(applicationContext),
+            telemetry = telemetry,
         )
     }
 
@@ -250,6 +307,12 @@ class AppContainer(private val applicationContext: Context) {
 
     /** Miles or kilometres, for the whole app (#103). */
     val unitsSettings: UnitsSettings by lazy { SharedPrefsUnitsSettings(applicationContext) }
+
+    /** Whether rides auto-pause when the rider stops pedaling: on unless the rider turns it off. */
+    val autoPauseSettings: AutoPauseSettings by lazy { SharedPrefsAutoPauseSettings(applicationContext) }
+
+    /** Whether YouTube classes start with captions hidden: off (YouTube decides) unless the rider turns it on. */
+    val classCaptionsSettings: ClassCaptionsSettings by lazy { SharedPrefsClassCaptionsSettings(applicationContext) }
 
     /**
      * Starts [RideOverlayService] whenever an app ride starts recording ([RideOverlayPolicy.serviceWanted]),
@@ -350,6 +413,7 @@ class AppContainer(private val applicationContext: Context) {
                 // bpm, so touching it while building this one loops forever (a crash on launch).
                 rideActive = flow { emitAll(rideSessionManager.isRideActive) },
             ),
+            fallbackSourceFactory = { DirConHeartRateDataSource(scope = containerScope) },
         )
     }
 

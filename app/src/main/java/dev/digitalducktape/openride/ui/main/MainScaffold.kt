@@ -19,6 +19,8 @@ import dev.digitalducktape.openride.ui.designsystem.component.OrAccentButton
 import dev.digitalducktape.openride.ui.common.ExportShare
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
+import dev.digitalducktape.openride.core.webhook.WebhookState
+import kotlinx.coroutines.flow.flowOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -32,6 +34,7 @@ import androidx.navigation.compose.rememberNavController
 import dev.digitalducktape.openride.ui.navigation.ReportScreenViews
 import dev.digitalducktape.openride.AppContainer
 import dev.digitalducktape.openride.viewModelFactory
+import dev.digitalducktape.openride.core.sensor.ConnectionState
 import dev.digitalducktape.openride.ui.classes.ClassesRoute
 import dev.digitalducktape.openride.core.music.MusicApps
 import dev.digitalducktape.openride.core.telemetry.MusicAppChosen
@@ -188,7 +191,8 @@ fun MainScaffold(
                     MiniPlayer()
                     SensorStatus(offline = sensorsOffline)
                     HeartRateStatus(
-                        paired = activeProfile?.pairedHrDeviceAddress != null,
+                        paired = activeProfile?.pairedHrDeviceAddress != null ||
+                            heartRateState == ConnectionState.Connected,
                         state = heartRateState,
                         bpm = heartRateBpm,
                     )
@@ -256,11 +260,16 @@ fun MainScaffold(
                 dev.digitalducktape.openride.bryan.BryanTabRoute(outerNavController)
             }
             composable(MainTabs.Profile) {
+                val webhookState by remember(activeProfile?.uuid) {
+                    activeProfile?.uuid?.let(appContainer.webhookSettings::observe) ?: flowOf(WebhookState(null, null))
+                }.collectAsState(initial = WebhookState(null, null))
                 ProfileTabScreen(
                     viewModel = profileViewModel,
                     activeProfile = activeProfile,
                     rideOverlaySettings = appContainer.rideOverlaySettings,
                     unitsSettings = appContainer.unitsSettings,
+                    autoPauseSettings = appContainer.autoPauseSettings,
+                    classCaptionsSettings = appContainer.classCaptionsSettings,
                     onOverlaySwitched = { on ->
                         appContainer.telemetry.trackSafely { OverlaySetting(if (on) OnOff.ON else OnOff.OFF) }
                     },
@@ -285,6 +294,8 @@ fun MainScaffold(
                     onManageContentSources = {
                         outerNavController.navigate(Destinations.ContentSources)
                     },
+                    webhookState = webhookState,
+                    onManageWebhook = { outerNavController.navigate(Destinations.Webhook) },
                     routeHolder = appContainer.routeHolder,
                     musicApp = remember(defaultMusicApp) { defaultMusicApp?.let { MusicApps.find(context, it) } },
                     onMusicAppChosen = {

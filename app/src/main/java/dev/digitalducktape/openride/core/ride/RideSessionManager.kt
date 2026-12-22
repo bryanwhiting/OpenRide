@@ -1,5 +1,6 @@
 package dev.digitalducktape.openride.core.ride
 
+import android.util.Log
 import dev.digitalducktape.openride.core.data.Ride
 import dev.digitalducktape.openride.core.data.RideRepository
 import dev.digitalducktape.openride.core.data.RideSample
@@ -17,6 +18,7 @@ import dev.digitalducktape.openride.core.telemetry.Telemetry
 import dev.digitalducktape.openride.core.telemetry.TelemetryBuckets
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -59,10 +61,17 @@ private val NO_HEART_RATE: StateFlow<Int?> = MutableStateFlow(null).asStateFlow(
  *   *spinning* rider coasting to a stop, not a sensor reading zero because nobody's on the
  *   bike. Auto-pause auto-resumes the instant cadence returns. Set to `0` (or negative) to
  *   disable auto-pause entirely; the default of 3 s matches the stock bike's freewheel feel.
+ * @param autoPauseEnabled the rider's setting ([AutoPauseSettings]), read every tick so a change
+ *   applies mid-ride. `false` never auto-pauses: the ride and the class keep running while the
+ *   rider coasts or steps off for a cooldown. Defaults to on, as before.
  * @param telemetry receives `ride_start` / `ride_end` (#85); a failure there never reaches the ride.
  * @param rideTracker collects the per-ride props of `ride_end`; `null` sends defaults.
  * @param epochMillisProvider supplies the ride's start wall-clock time; injectable so tests
  *   don't depend on real time.
+ * @param onRideSaved told about each ride once it's saved, on [scope] so [stop] never waits for
+ *   it; production queues the ride webhook (#105). A failure there never reaches the ride.
+ * @param maxHeartRateBpm resolves the rider's effective max HR for the ride's start year so it can
+ *   be snapshotted on the saved [Ride]. Defaults to `null` (no HR zones configured).
  */
 class RideSessionManager(
     private val bikeDataSource: BikeDataSource,
@@ -70,8 +79,11 @@ class RideSessionManager(
     private val scope: CoroutineScope,
     private val heartRateBpm: StateFlow<Int?> = NO_HEART_RATE,
     private val autoPauseThresholdSec: Int = 3,
+    private val autoPauseEnabled: () -> Boolean = { true },
     private val telemetry: Telemetry = NoOpTelemetry,
     private val rideTracker: RideTelemetryTracker? = null,
+    private val onRideSaved: suspend (Ride) -> Unit = {},
+    private val maxHeartRateBpm: suspend (profileId: Long, rideStartEpochMs: Long) -> Int? = { _, _ -> null },
     private val epochMillisProvider: () -> Long = System::currentTimeMillis,
 ) {
     private val _state = MutableStateFlow<RideSessionState>(RideSessionState.Idle)
@@ -291,6 +303,14 @@ class RideSessionManager(
         // Common indoor-cycling approximation: kcal ~= kJ x 0.96 (roughly accounting for
         // human mechanical efficiency without needing rider weight for this formula).
         val calories = (outputKj * KCAL_PER_KJ).roundToInt()
+        // A failed lookup only costs the ride its heart-rate zones, never the save.
+        val rideMaxHr = try {
+            maxHeartRateBpm(profileId, rideStartEpochMs)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
 
         val ride = Ride(
             profileId = profileId,
@@ -305,10 +325,21 @@ class RideSessionManager(
             calories = calories,
             videoId = videoId,
             gamePlan = gamePlan,
+            maxHeartRateBpm = rideMaxHr,
         )
 
         val rideId = rideRepository.saveRide(ride, sampleBuffer.toList())
         val savedRide = ride.copy(id = rideId)
+        scope.launch {
+            try {
+                onRideSaved(savedRide)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Never the URL: only that queuing failed.
+                Log.w(TAG, "Couldn't queue the ride webhook: ${e.javaClass.simpleName}")
+            }
+        }
         _state.value = RideSessionState.Finished(savedRide)
         reportEnd(RideOutcome.SAVED, DiscardReason.NONE, ride.durationSec)
         return savedRide
@@ -428,7 +459,7 @@ class RideSessionManager(
                     zeroCadenceStreak = 0
                 } else if (hasPedaledThisStretch) {
                     zeroCadenceStreak++
-                    if (autoPauseThresholdSec > 0 && zeroCadenceStreak >= autoPauseThresholdSec) {
+                    if (autoPauseThresholdSec > 0 && autoPauseEnabled() && zeroCadenceStreak >= autoPauseThresholdSec) {
                         autoPause()
                         return@launch
                     }
@@ -476,6 +507,7 @@ class RideSessionManager(
     }
 
     companion object {
+        private const val TAG = "RideSessionManager"
         private const val TICK_INTERVAL_MS = 1000L
         private const val KCAL_PER_KJ = 0.96
         private const val SECONDS_PER_HOUR = 3600.0

@@ -57,7 +57,11 @@ import dev.digitalducktape.openride.ui.designsystem.component.OrSwitch
 import dev.digitalducktape.openride.core.telemetry.Consent
 import dev.digitalducktape.openride.core.units.UnitSystem
 import dev.digitalducktape.openride.core.units.UnitsSettings
+import dev.digitalducktape.openride.core.ride.AutoPauseSettings
+import dev.digitalducktape.openride.core.content.ClassCaptionsSettings
 import dev.digitalducktape.openride.ui.telemetry.TelemetryLabels
+import dev.digitalducktape.openride.ui.webhook.WebhookLabels
+import dev.digitalducktape.openride.core.webhook.WebhookState
 import dev.digitalducktape.openride.ui.music.MusicAppPicker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -67,7 +71,7 @@ import kotlinx.coroutines.withContext
  * The Settings tab (named Profile in code; renamed for riders 2026-12-05): one page, no scrolling,
  * in five groups. Rider (profile, units, heart-rate strap), Classes & music, Permissions (every
  * switch Android has to allow: home screen #47, Now playing, usage metrics #85, the overlay #100),
- * Data (GPX route, backup and restore, Peloton history import #83) and Other (About & support,
+ * Data (GPX route, backup and restore, Peloton history import #83, ride webhook #105) and Other (About & support,
  * Android's own settings). Every row is at least 56 dp tall.
  */
 @Composable
@@ -79,12 +83,19 @@ fun ProfileTabScreen(
     rideOverlaySettings: RideOverlaySettings,
     /** Miles or kilometres for the whole app (#103). */
     unitsSettings: UnitsSettings,
+    /** Whether rides auto-pause when the rider stops pedaling (on by default). */
+    autoPauseSettings: AutoPauseSettings,
+    /** Whether YouTube classes start with captions hidden (off by default). */
+    classCaptionsSettings: ClassCaptionsSettings,
     onEditProfile: () -> Unit,
     onRestoreComplete: () -> Unit,
     onManageHeartRateStrap: () -> Unit,
     onShowAbout: () -> Unit,
     onShowTelemetryInfo: () -> Unit,
     onManageContentSources: () -> Unit,
+    /** The active rider's ride webhook (#105), for its row; opened with [onManageWebhook]. */
+    webhookState: WebhookState,
+    onManageWebhook: () -> Unit,
     routeHolder: RouteHolder,
     /** The app the music player's button opens, chosen here; null before one is. */
     musicApp: MusicApp?,
@@ -162,10 +173,13 @@ fun ProfileTabScreen(
         if (text != null) pendingRestoreContent = text
     }
 
-    // One page with no scrolling (the rider's ask, 2026-10-21), redone 2026-12-05 in plainer
+    // One page, laid out to fit without scrolling (the rider's ask, 2026-10-21); it scrolls only if
+    // the rows ever outgrow the screen. Redone 2026-12-05 in plainer
     // words: every on/off is a switch, everything Android must allow sits under Permissions, and
     // no setting takes two rows.
     val units by unitsSettings.system.collectAsState()
+    val autoPause by autoPauseSettings.enabled.collectAsState()
+    val captionsHidden by classCaptionsSettings.hidden.collectAsState()
     var showOverlayInfo by remember { mutableStateOf(false) }
     val sharing = consent == Consent.Granted
     val pairedStrap = activeProfile?.pairedHrDeviceAddress != null
@@ -173,6 +187,7 @@ fun ProfileTabScreen(
     Row(
         modifier = modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(start = OrSpacing.ScreenGutter, end = OrSpacing.ScreenGutter, top = OrSpacing.sm, bottom = OrSpacing.lg),
         horizontalArrangement = Arrangement.spacedBy(OrSpacing.lg),
     ) {
@@ -180,7 +195,7 @@ fun ProfileTabScreen(
             OrSettingsGroup(title = "Rider") {
                 OrSettingsRow(
                     title = "Edit profile",
-                    value = activeProfile?.let { ProfileTabLabels.riderDetails(it, units) } ?: "Name, weight, FTP, avatar",
+                    value = activeProfile?.let { ProfileTabLabels.riderDetails(it, units) } ?: "Name, weight, FTP, max HR, avatar",
                     onClick = onEditProfile,
                 )
                 OrSettingsDivider()
@@ -205,6 +220,17 @@ fun ProfileTabScreen(
                     valueColor = if (pairedStrap) OrColors.Success else OrColors.OnSurfaceMuted,
                     onClick = onManageHeartRateStrap,
                 )
+                OrSettingsDivider()
+                OrSettingsRow(
+                    title = "Auto-pause",
+                    value = ProfileTabLabels.autoPause(autoPause),
+                ) {
+                    OrSwitch(
+                        checked = autoPause,
+                        onCheckedChange = autoPauseSettings::set,
+                        contentDescription = "Auto-pause when you stop pedaling",
+                    )
+                }
             }
 
             OrSettingsGroup(title = "Classes & music") {
@@ -219,6 +245,17 @@ fun ProfileTabScreen(
                     value = ProfileTabLabels.musicApp(musicApp?.label),
                     onClick = { pickingMusicApp = true },
                 )
+                OrSettingsDivider()
+                OrSettingsRow(
+                    title = "Hide class captions",
+                    value = ProfileTabLabels.classCaptions(captionsHidden),
+                ) {
+                    OrSwitch(
+                        checked = captionsHidden,
+                        onCheckedChange = classCaptionsSettings::set,
+                        contentDescription = "Start classes with captions hidden",
+                    )
+                }
             }
         }
 
@@ -348,6 +385,17 @@ fun ProfileTabScreen(
                         else -> OrColors.Success
                     },
                     onClick = { pickHistoryFile.launch("*/*") },
+                )
+                OrSettingsDivider()
+                OrSettingsRow(
+                    title = WebhookLabels.TITLE,
+                    value = WebhookLabels.rowValue(webhookState),
+                    valueColor = when {
+                        webhookState.target == null || webhookState.lastResult == null -> OrColors.OnSurfaceMuted
+                        webhookState.lastResult.delivered -> OrColors.Success
+                        else -> OrColors.Warning
+                    },
+                    onClick = onManageWebhook,
                 )
             }
         }

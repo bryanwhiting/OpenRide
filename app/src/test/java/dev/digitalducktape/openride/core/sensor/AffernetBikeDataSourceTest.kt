@@ -53,6 +53,7 @@ class AffernetBikeDataSourceTest {
 
         /** Set by a test to model a bind the service denied, refused or threw on. */
         override var bindFailure: String? = null
+        override var accessDenied = false
 
         override fun start() {
             started = true
@@ -70,6 +71,12 @@ class AffernetBikeDataSourceTest {
         fun deny(reason: String) {
             bindFailure = reason
             _connectionState.value = ConnectionState.Unavailable
+        }
+
+        /** Models Affernet 3.6.2: the bind is accepted, then the caller is turned away. */
+        fun turnAway() {
+            deny("registerCallback denied: SecurityException: Untrusted Affernet caller")
+            accessDenied = true
         }
 
         /** Models the binder dying under a live path (affernet killed or updated). */
@@ -521,5 +528,239 @@ class AffernetBikeDataSourceTest {
 
         assertEquals(1, telemetry.events.size)
         assertEquals(BikeSensorState.CONNECTED, (telemetry.events.single() as BikeSensor).state)
+    }
+
+    @Test
+    fun `adopts AfferFree when affernet paths fail and reports AFFERFREE telemetry`() = runTest {
+        val v1 = FakeSource()
+        val bike = FakeSource()
+        val afferFree = FakeSource()
+        val telemetry = RecordingTelemetry()
+        val source = AffernetBikeDataSource(backgroundScope, v1, bike, telemetry, afferFree = afferFree)
+        source.start()
+
+        v1.deny("registerCallback denied: SecurityException")
+        bike.deny("registerCallback denied: SecurityException")
+        afferFree.push(bikePlusFrame)
+        advanceTimeBy(500)
+
+        assertEquals("AfferFree", source.activePath)
+        assertEquals(ConnectionState.Connected, source.connectionState.value)
+        assertEquals(bikePlusFrame, source.metrics.value)
+        assertTrue("V1 should be released after AfferFree wins", v1.stopped)
+        assertTrue("IBikeInterface should be released after AfferFree wins", bike.stopped)
+        assertFalse("winning AfferFree source must stay bound", afferFree.stopped)
+        assertEquals(listOf<Any>(BikeSensor(BikeSensorState.CONNECTED, SensorPath.AFFERFREE)), telemetry.events)
+    }
+
+    // --- Affernet turns the app away: the built-in reader takes the board ---
+
+    @Test
+    fun `turned away - the reader starts after affernet's probe, next to the still open binding`() = runTest {
+        val v1 = FakeSource()
+        val bike = FakeSource(pollResult = bikePlusFrame)
+        val direct = FakeSource()
+        var stops = 0
+        val telemetry = RecordingTelemetry()
+        val source = AffernetBikeDataSource(backgroundScope, v1, bike, telemetry, direct = direct) { stops++ }
+        source.start()
+        v1.turnAway()
+        advanceTimeBy(3_000)
+        assertFalse("IBikeInterface hadn't answered yet", direct.started)
+        bike.deny("null binding")
+        advanceTimeBy(1_000)
+        assertFalse("affernet is still probing the board", direct.started)
+        advanceTimeBy(1_500)
+        assertEquals(1, direct.startCount)
+
+        direct.push(gen2Frame)
+        advanceTimeBy(300)
+        assertEquals("direct", source.activePath)
+        assertEquals(gen2Frame, source.metrics.value)
+        assertEquals(listOf<Any>(BikeSensor(BikeSensorState.CONNECTED, SensorPath.DIRECT)), telemetry.events)
+
+        repeat(60) {
+            direct.push(gen2Frame)
+            advanceTimeBy(1_000)
+        }
+        // Closing it lets Peloton's 30 s reconnects probe the board under the reader.
+        assertEquals("the refused binding must stay open", 0, v1.stopCount)
+        assertEquals("the unused one has nothing to keep retrying for", 1, bike.stopCount)
+        assertEquals(0, stops)
+        assertEquals("affernet must not be polled", 0, bike.pollCount)
+    }
+
+    @Test
+    fun `a reader that gets nothing next to affernet has it closed and stopped, once`() = runTest {
+        val v1 = FakeSource()
+        val bike = FakeSource()
+        val direct = FakeSource()
+        var stops = 0
+        val source = AffernetBikeDataSource(backgroundScope, v1, bike, direct = direct) { stops++ }
+        source.start()
+        v1.turnAway()
+        bike.turnAway()
+        advanceTimeBy(10_000)
+        assertEquals(0, stops)
+        advanceTimeBy(60_000)
+        assertEquals(1, stops)
+        assertEquals(1, v1.stopCount)
+        assertEquals(1, bike.stopCount)
+
+        direct.push(gen2Frame)
+        advanceTimeBy(300)
+        assertEquals("direct", source.activePath)
+    }
+
+    @Test
+    fun `one interface refused by the board and the other turned away still counts (g700)`() = runTest {
+        val v1 = FakeSource()
+        val bike = FakeSource()
+        val direct = FakeSource()
+        AffernetBikeDataSource(backgroundScope, v1, bike, direct = direct).start()
+        v1.deny("null binding")
+        bike.turnAway()
+        advanceTimeBy(2_500)
+        assertTrue(direct.started)
+    }
+
+    @Test
+    fun `a bike whose affernet answers, or is only missing or down, never starts the reader`() = runTest {
+        val working = FakeSource()
+        val workingDirect = FakeSource()
+        AffernetBikeDataSource(backgroundScope, working, FakeSource(), direct = workingDirect).start()
+        working.push(gen2Frame)
+
+        val missing = listOf(FakeSource(), FakeSource())
+        val missingDirect = FakeSource()
+        AffernetBikeDataSource(backgroundScope, missing[0], missing[1], direct = missingDirect).start()
+        missing.forEach { it.deny("bindService refused (service not installed?)") }
+
+        advanceTimeBy(60_000)
+        assertFalse(workingDirect.started)
+        assertFalse(missingDirect.started)
+    }
+
+    @Test
+    fun `an installed AfferFree gets a head start, and keeps the board if it answers`() = runTest {
+        val v1 = FakeSource()
+        val bike = FakeSource()
+        val afferFree = FakeSource()
+        val direct = FakeSource()
+        val source = AffernetBikeDataSource(backgroundScope, v1, bike, afferFree = afferFree, direct = direct)
+        source.start()
+        v1.turnAway()
+        bike.turnAway()
+        advanceTimeBy(3_000)
+        assertFalse(direct.started)
+        afferFree.push(bikePlusFrame)
+        advanceTimeBy(30_000)
+        assertEquals("AfferFree", source.activePath)
+        assertFalse(direct.started)
+    }
+
+    @Test
+    fun `an AfferFree that never answers doesn't keep the reader waiting for ever`() = runTest {
+        val v1 = FakeSource()
+        val bike = FakeSource()
+        val direct = FakeSource()
+        val source = AffernetBikeDataSource(backgroundScope, v1, bike, afferFree = FakeSource(), direct = direct)
+        source.start()
+        v1.turnAway()
+        bike.turnAway()
+        advanceTimeBy(8_000)
+        assertEquals(1, direct.startCount)
+    }
+
+    @Test
+    fun `a reader that lets go and comes back never reopens affernet`() = runTest {
+        val v1 = FakeSource()
+        val bike = FakeSource()
+        val direct = FakeSource()
+        val source = AffernetBikeDataSource(backgroundScope, v1, bike, direct = direct)
+        source.start()
+        v1.turnAway()
+        bike.turnAway()
+        advanceTimeBy(300)
+        direct.push(gen2Frame)
+        advanceTimeBy(300)
+
+        direct.die() // what letting go of the board in the background looks like from here
+        advanceTimeBy(60_000)
+        assertEquals(1, v1.startCount)
+        assertEquals(1, bike.startCount)
+        direct.push(gen2Frame)
+        advanceTimeBy(300)
+        assertEquals("direct", source.activePath)
+        assertEquals(ConnectionState.Connected, source.connectionState.value)
+    }
+
+    @Test
+    fun `reopen after direct loss stops direct and gives AfferFree a head start without USB contention`() = runTest {
+        val v1 = FakeSource()
+        val bike = FakeSource()
+        val afferFree = FakeSource()
+        val direct = FakeSource()
+        val source = AffernetBikeDataSource(backgroundScope, v1, bike, afferFree = afferFree, direct = direct)
+        source.start()
+        v1.turnAway()
+        bike.turnAway()
+        afferFree.deny("bindService refused")
+        advanceTimeBy(2_500)
+        assertEquals(1, direct.startCount)
+
+        direct.push(bikePlusFrame)
+        advanceTimeBy(300)
+        assertEquals("direct", source.activePath)
+        assertEquals(1, afferFree.stopCount)
+
+        // Another AfferFree provider (e.g. Grupetto or standalone AfferFree) comes up and takes USB;
+        // direct loses the board for SensorOfflineAfter (10s) and triggers reopen().
+        afferFree.bindFailure = null
+        direct.die()
+        advanceTimeBy(12_000)
+
+        // Direct must be stopped during AfferFree's 5s head start so it cannot collide over USB.
+        assertEquals(1, direct.stopCount)
+        assertEquals(1, direct.startCount)
+        assertEquals(2, afferFree.startCount)
+
+        afferFree.push(bikePlusFrame)
+        advanceTimeBy(300)
+        assertEquals("AfferFree", source.activePath)
+        assertEquals(ConnectionState.Connected, source.connectionState.value)
+        repeat(10) {
+            afferFree.push(bikePlusFrame)
+            advanceTimeBy(1_000)
+        }
+        assertEquals("direct must stay stopped once AfferFree wins", 1, direct.startCount)
+    }
+
+    @Test
+    fun `reopen falls back to direct if AfferFree stays silent past head start`() = runTest {
+        val v1 = FakeSource()
+        val bike = FakeSource()
+        val afferFree = FakeSource()
+        val direct = FakeSource()
+        val source = AffernetBikeDataSource(backgroundScope, v1, bike, afferFree = afferFree, direct = direct)
+        source.start()
+        v1.turnAway()
+        bike.turnAway()
+        afferFree.deny("bindService refused")
+        advanceTimeBy(2_500)
+        direct.push(bikePlusFrame)
+        advanceTimeBy(300)
+
+        afferFree.bindFailure = null
+        direct.die()
+        advanceTimeBy(12_000)
+        assertEquals(1, direct.startCount)
+
+        // Past the 5s head start with no AfferFree frame, direct restarts cleanly.
+        advanceTimeBy(5_000)
+        assertEquals(2, direct.startCount)
+        direct.push(bikePlusFrame)
+        advanceTimeBy(300)
+        assertEquals("direct", source.activePath)
     }
 }
