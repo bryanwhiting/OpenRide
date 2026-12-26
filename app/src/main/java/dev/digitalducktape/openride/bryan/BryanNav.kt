@@ -2,6 +2,9 @@ package dev.digitalducktape.openride.bryan
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraphBuilder
@@ -61,9 +64,13 @@ object BryanNav {
     /** The target output in joules; 0 for no target. */
     const val TrialTargetArg = "targetJoules"
 
+    /** Ride or Die: the trial dies if the rider stays too far behind. */
+    const val TrialRideOrDieArg = "rideOrDie"
+
     /** Time trial: the ride itself. */
-    const val TrialRide = "$TrialRideBase/{$TrialDurationArg}/{$TrialWarmupArg}/{$TrialTargetArg}"
-    fun trialRide(durationMin: Int, warmupMin: Int, targetJoules: Long) = "$TrialRideBase/$durationMin/$warmupMin/$targetJoules"
+    const val TrialRide = "$TrialRideBase/{$TrialDurationArg}/{$TrialWarmupArg}/{$TrialTargetArg}/{$TrialRideOrDieArg}"
+    fun trialRide(durationMin: Int, warmupMin: Int, targetJoules: Long, rideOrDie: Boolean = false) =
+        "$TrialRideBase/$durationMin/$warmupMin/$targetJoules/$rideOrDie"
 }
 
 /** Work that runs for as long as the app does, whatever screen is showing: the sync to Life. */
@@ -75,10 +82,17 @@ fun BryanBackground(appContainer: AppContainer) {
 
 /** The Bryan tab's content, for the tab host in `MainScaffold`. */
 @Composable
-fun BryanTabRoute(outerNavController: NavHostController) {
+fun BryanTabRoute(outerNavController: NavHostController, appContainer: AppContainer) {
+    val context = LocalContext.current
+    val store = remember { TimeTrialStore.get(context) }
+    LaunchedEffect(store) { store.load() }
+    val results by store.results.collectAsState()
+    val profileId by appContainer.activeProfileHolder.activeProfileId.collectAsState()
+    val stats = remember(results, profileId) { BryanStats.from(results, profileId ?: 0L, System.currentTimeMillis()) }
     BryanTab(
         onOpenGhost = { outerNavController.navigate(BryanNav.GhostPicker) },
         onOpenTimeTrial = { outerNavController.navigate(BryanNav.TrialSetup) },
+        stats = stats,
     )
 }
 
@@ -98,9 +112,9 @@ fun NavGraphBuilder.bryanGraph(navController: NavHostController, appContainer: A
         )
         TimeTrialSetupRoute(
             viewModel = viewModel,
-            onStartTrial = { durationMin, warmupMin, targetJoules ->
+            onStartTrial = { durationMin, warmupMin, targetJoules, rideOrDie ->
                 // The setup screen leaves the stack: Back from the ride returns to the tabs.
-                navController.navigate(BryanNav.trialRide(durationMin, warmupMin, targetJoules)) {
+                navController.navigate(BryanNav.trialRide(durationMin, warmupMin, targetJoules, rideOrDie)) {
                     popUpTo(BryanNav.TrialSetup) { inclusive = true }
                 }
             },
@@ -114,12 +128,17 @@ fun NavGraphBuilder.bryanGraph(navController: NavHostController, appContainer: A
             navArgument(BryanNav.TrialDurationArg) { type = NavType.IntType },
             navArgument(BryanNav.TrialWarmupArg) { type = NavType.IntType },
             navArgument(BryanNav.TrialTargetArg) { type = NavType.LongType },
+            navArgument(BryanNav.TrialRideOrDieArg) { type = NavType.BoolType },
         ),
     ) { backStackEntry ->
         val context = LocalContext.current
-        val durationMin = backStackEntry.arguments?.getInt(BryanNav.TrialDurationArg) ?: TimeTrialOptions.DEFAULT_DURATION_MIN
-        val warmupMin = backStackEntry.arguments?.getInt(BryanNav.TrialWarmupArg) ?: TimeTrialOptions.DEFAULT_WARMUP_MIN
-        val targetJoules = backStackEntry.arguments?.getLong(BryanNav.TrialTargetArg) ?: 0L
+        // Only the setup screen builds this route, but a bad value must not reach the ride's maths.
+        val durationMin = backStackEntry.arguments?.getInt(BryanNav.TrialDurationArg)
+            ?.takeIf { it in TimeTrialOptions.DurationsMin } ?: TimeTrialOptions.DEFAULT_DURATION_MIN
+        val warmupMin = backStackEntry.arguments?.getInt(BryanNav.TrialWarmupArg)
+            ?.takeIf { it in TimeTrialOptions.WarmupsMin } ?: TimeTrialOptions.DEFAULT_WARMUP_MIN
+        val targetJoules = (backStackEntry.arguments?.getLong(BryanNav.TrialTargetArg) ?: 0L).coerceIn(0L, 10_000_000L)
+        val rideOrDie = backStackEntry.arguments?.getBoolean(BryanNav.TrialRideOrDieArg) ?: false
         val viewModel: TimeTrialRideViewModel = viewModel(
             factory = viewModelFactory {
                 TimeTrialRideViewModel(
@@ -140,6 +159,8 @@ fun NavGraphBuilder.bryanGraph(navController: NavHostController, appContainer: A
                         sensorsOffline = appContainer.sensorsOffline,
                         units = appContainer.unitsSettings.system,
                     ),
+                    rideRepository = appContainer.rideRepository,
+                    rideOrDie = rideOrDie,
                 )
             },
         )

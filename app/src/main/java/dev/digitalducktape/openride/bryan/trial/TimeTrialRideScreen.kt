@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,19 +20,27 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import dev.digitalducktape.openride.bryan.ghost.GhostCharts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import dev.digitalducktape.openride.bryan.ghost.CumulativeChart
+import dev.digitalducktape.openride.bryan.ghost.GhostChart
+import dev.digitalducktape.openride.bryan.ghost.GhostChartLabels
 import dev.digitalducktape.openride.bryan.ghost.GhostLine
 import dev.digitalducktape.openride.bryan.ghost.LegendDot
 import dev.digitalducktape.openride.bryan.ghost.Notice
-import dev.digitalducktape.openride.bryan.ghost.StandingReadout
-import dev.digitalducktape.openride.bryan.ghost.toneFor
+import kotlin.math.roundToInt
 import dev.digitalducktape.openride.ui.common.TimeFormat
 import dev.digitalducktape.openride.ui.designsystem.OrColors
 import dev.digitalducktape.openride.ui.designsystem.OrSpacing
 import dev.digitalducktape.openride.ui.designsystem.OrType
 import dev.digitalducktape.openride.ui.designsystem.component.OrAccentButton
 import dev.digitalducktape.openride.ui.designsystem.component.OrConfirmDialog
-import dev.digitalducktape.openride.ui.designsystem.component.OrEyebrow
 import dev.digitalducktape.openride.ui.designsystem.component.OrSecondaryButton
 import dev.digitalducktape.openride.ui.ride.RideMetricsBar
 import dev.digitalducktape.openride.ui.ride.ShowSummaryWhenFinished
@@ -92,7 +99,7 @@ fun TimeTrialRideScreen(
     }
 }
 
-/** The screen without its view model. */
+/** The screen without its view model. Swipe between the dashboard (page 0) and the tunnel (page 1). */
 @Composable
 fun TimeTrialRideContent(
     uiState: TimeTrialRideUiState,
@@ -100,55 +107,69 @@ fun TimeTrialRideContent(
     onSkipWarmup: () -> Unit,
     onEndRide: () -> Unit,
     modifier: Modifier = Modifier,
+    initialPage: Int = 0,
 ) {
     val ride = uiState.ride
     val phase = uiState.phase
-    Column(modifier = modifier.fillMaxSize().background(OrColors.Background)) {
-        if (!ride.sensorsAvailable) {
-            Notice("Sensors not detected. Check the bike's connection")
-        }
-        if (ride.autoPaused) {
-            Notice("Auto-paused. Pedal to resume")
-        }
+    val coach = uiState.coach
+    val pager = rememberPagerState(initialPage = initialPage) { 2 }
+    val durationSec = uiState.durationMin * 60
+    val effortSec = when (phase) {
+        is TrialPhase.Effort -> phase.doneSec
+        TrialPhase.Done -> uiState.rideOrDie?.diedAtSec ?: durationSec
+        is TrialPhase.Warmup -> -1
+    }
+    val clock = TrialLabels.clock(phase, ride.elapsedSec)
 
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = OrSpacing.ScreenGutter, vertical = OrSpacing.md),
-            horizontalArrangement = Arrangement.spacedBy(OrSpacing.xl),
-        ) {
-            Column(modifier = Modifier.weight(2f).fillMaxHeight()) {
-                Text(
-                    text = TrialLabels.clock(phase, ride.elapsedSec),
-                    style = OrType.MetricTimerCompact,
-                    // The last ten seconds of the warm-up count in, in the rider's colour.
-                    color = if (phase is TrialPhase.Warmup && phase.remainingSec <= 10) OrColors.Accent else OrColors.OnBackground,
-                )
-                OrEyebrow(TrialLabels.clockCaption(phase, uiState.durationMin))
-                Spacer(Modifier.weight(1f))
-                when (phase) {
-                    is TrialPhase.Warmup -> WarmupPanel(uiState, onSkipWarmup)
-                    is TrialPhase.Effort -> EffortPanel(uiState)
-                    TrialPhase.Done -> DonePanel(uiState)
-                }
-                Spacer(Modifier.weight(1f))
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(TrialPalette.Deep, OrColors.Background))),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (!ride.sensorsAvailable) {
+                Notice("Sensors not detected. Check the bike's connection")
+            }
+            if (ride.autoPaused) {
+                Notice("Auto-paused. Pedal to resume")
             }
 
-            Column(modifier = Modifier.weight(4f).fillMaxHeight()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(OrSpacing.md),
-                ) {
-                    LegendDot(OrColors.Accent, "You")
-                    if (uiState.bestGhost != null) LegendDot(GhostLine, "Your best")
-                    if (uiState.target != null) {
-                        LegendDot(OrColors.Info, "Target")
-                    } else if (uiState.bestGhost != null) {
-                        LegendDot(OrColors.Info, "Best's average pace")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = OrSpacing.ScreenGutter, end = OrSpacing.ScreenGutter, top = OrSpacing.md, bottom = OrSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        text = clock,
+                        style = OrType.MetricTimerCompact.copy(fontStyle = FontStyle.Italic, fontWeight = FontWeight.Black),
+                        // The last ten seconds of the warm-up count in, in the rider's colour.
+                        color = when {
+                            phase is TrialPhase.Warmup && phase.remainingSec <= 10 -> OrColors.Accent
+                            phase is TrialPhase.Effort && phase.remainingSec <= 60 -> TrialPalette.Final
+                            else -> OrColors.OnBackground
+                        },
+                    )
+                    Text(text = TrialLabels.clockCaption(phase, uiState.durationMin).uppercase(), style = RaceEyebrow, color = OrColors.OnSurfaceMuted)
+                }
+                Column(modifier = Modifier.weight(1f).padding(horizontal = OrSpacing.lg)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PageDots(current = pager.currentPage, labels = listOf("DASHBOARD", "TUNNEL"))
+                        if (uiState.rideOrDieMode) {
+                            RideOrDieBadge(uiState.rideOrDie, phase, Modifier.padding(start = OrSpacing.md))
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(text = "SWIPE  ⟷", style = RaceEyebrow, color = OrColors.OnSurfaceMuted.copy(alpha = 0.7f))
                     }
-                    Spacer(Modifier.weight(1f))
+                    RaceProgress(
+                        progress = if (phase is TrialPhase.Effort) coach.progress else if (phase == TrialPhase.Done) 1f else 0f,
+                        gapSec = if (phase is TrialPhase.Effort) coach.gapSec else null,
+                        durationSec = durationSec,
+                        modifier = Modifier.fillMaxWidth().padding(top = OrSpacing.sm),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(OrSpacing.md), verticalAlignment = Alignment.CenterVertically) {
                     // No pausing the clock mid-effort; a trial is one continuous effort.
                     if (phase !is TrialPhase.Effort) {
                         OrSecondaryButton(text = if (ride.isPaused) "Resume" else "Pause", onClick = onTogglePause)
@@ -156,19 +177,274 @@ fun TimeTrialRideContent(
                     OrAccentButton(text = "End ride", onClick = onEndRide)
                     TrialClock(phase, uiState.durationMin)
                 }
-                GhostCharts(
-                    ghost = uiState.bestGhost,
-                    myPower = uiState.effortPower,
-                    minSpanSec = uiState.durationMin * 60,
-                    targetWatts = uiState.target?.targetWatts,
-                    targetKj = uiState.target?.targetKj,
-                    targetSpanSec = uiState.durationMin * 60,
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(top = OrSpacing.md),
-                )
+            }
+
+            HorizontalPager(
+                state = pager,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = OrSpacing.ScreenGutter),
+                pageSpacing = OrSpacing.ScreenGutter,
+            ) { page ->
+                val pageModifier = Modifier.fillMaxSize().padding(top = OrSpacing.xs, bottom = OrSpacing.md)
+                when (page) {
+                    0 -> TrialDashboard(uiState, onSkipWarmup, pageModifier)
+                    else -> TunnelRace(coach = coach, phase = phase, clock = clock, modifier = pageModifier)
+                }
+            }
+
+            // The tunnel is immersive: it has its own power meter, so the bar steps aside for it.
+            if (pager.currentPage == 0) RideMetricsBar(uiState = ride, translucent = false)
+        }
+
+        if (phase is TrialPhase.Effort) EdgeGlow(coach.cue.tone)
+        FlareOverlay(flare = uiState.flare, effortSec = effortSec)
+        val rod = uiState.rideOrDie
+        if (phase is TrialPhase.Effort && rod != null && rod.inDanger) {
+            // Low on the screen, clear of the coach and the tunnel's own shout.
+            // Over the chart on the dashboard; over the tunnel's own shout (it says the same) there.
+            val spot = if (pager.currentPage == 0) Modifier.align(Alignment.Center) else Modifier.align(Alignment.TopCenter).padding(top = 112.dp)
+            RideOrDieCountdown(rod, spot)
+        }
+    }
+}
+
+/**
+ * The dashboard page: the coach and the duel numbers on the left; on the right the power chart
+ * (with the rider's average against the pace) beside three small diagnostics charts.
+ */
+@Composable
+private fun TrialDashboard(uiState: TimeTrialRideUiState, onSkipWarmup: () -> Unit, modifier: Modifier = Modifier) {
+    val phase = uiState.phase
+    val coach = uiState.coach
+    val durationSec = uiState.durationMin * 60
+    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(OrSpacing.md)) {
+        Column(
+            modifier = Modifier.weight(2.1f).fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            when (phase) {
+                is TrialPhase.Warmup -> {
+                    CoachCard(coach.cue, modifier = Modifier.fillMaxWidth()) {
+                        OrSecondaryButton(text = "Start now", onClick = onSkipWarmup, modifier = Modifier.padding(top = OrSpacing.sm))
+                    }
+                    WarmupBrief(uiState, Modifier.weight(1f).fillMaxWidth())
+                }
+                is TrialPhase.Effort -> {
+                    CoachCard(coach.cue, modifier = Modifier.fillMaxWidth())
+                    DuelGrid(uiState, Modifier.weight(1f).fillMaxWidth())
+                }
+                TrialPhase.Done -> if (uiState.rideOrDie?.dead == true) {
+                    DeadPanel(uiState, Modifier.weight(1f).fillMaxWidth())
+                } else {
+                    DonePanel(uiState, Modifier.weight(1f).fillMaxWidth())
+                }
             }
         }
 
-        RideMetricsBar(uiState = ride, translucent = false)
+        Row(modifier = Modifier.weight(4f).fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            RacePanel(modifier = Modifier.weight(3f).fillMaxHeight()) {
+                Column(Modifier.fillMaxSize()) {
+                    PowerHeadline(uiState)
+                    GhostChart(
+                        ghost = uiState.bestGhost,
+                        myPower = uiState.effortPower,
+                        minSpanSec = durationSec,
+                        targetWatts = coach.paceWatts,
+                        paceLabel = if (uiState.target != null) "Target" else "Best avg",
+                        avgWatts = coach.avgWatts.takeIf { uiState.effortPower.isNotEmpty() },
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(top = OrSpacing.lg),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(2f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val myKj = uiState.effortPower.sumOf { it.toLong() } / 1000.0
+                MiniChart(
+                    label = "OUTPUT",
+                    value = GhostChartLabels.cumulative(myKj, uiState.target?.targetKj ?: uiState.best?.outputKj),
+                    valueColor = OrColors.OnBackground,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) { m ->
+                    CumulativeChart(
+                        ghost = uiState.bestGhost,
+                        myPower = uiState.effortPower,
+                        minSpanSec = durationSec,
+                        targetKj = uiState.target?.targetKj,
+                        targetSpanSec = durationSec,
+                        showValueAxis = false,
+                        modifier = m,
+                    )
+                }
+                val gaps = remember(uiState.effortPower, uiState.best, uiState.target?.targetWatts) {
+                    gapSeries(uiState.effortPower, uiState.best, uiState.target?.targetWatts)
+                }
+                MiniChart(
+                    label = if (uiState.target != null) "VS TARGET" else "VS BEST",
+                    value = coach.gapKj?.let { "%+.1f kJ".format(it) } ?: "—",
+                    valueColor = if (coach.gapKj == null) OrColors.OnSurfaceMuted else if (coach.ahead) TrialPalette.Boost else TrialPalette.Push,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) { m -> GapChart(gaps, durationSec, m) }
+                MiniChart(
+                    label = "RESISTANCE",
+                    value = "${uiState.ride.metrics.resistancePercent}" + (coach.ghostResistanceNow?.let { " / $it" } ?: ""),
+                    valueColor = OrColors.Accent,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) { m ->
+                    ResistanceChart(
+                        mine = uiState.effortResistance,
+                        ghost = uiState.best?.takeIf { it.hasDetail }?.resistance.orEmpty(),
+                        spanSec = durationSec,
+                        modifier = m,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Over the power chart: the rider's average against the pace it must beat, and the legend. */
+@Composable
+private fun PowerHeadline(uiState: TimeTrialRideUiState) {
+    val coach = uiState.coach
+    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(OrSpacing.md)) {
+        Column {
+            Text(text = "AVG POWER", style = RaceEyebrow, color = OrColors.OnSurfaceMuted)
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = if (uiState.effortPower.isEmpty()) "—" else "${coach.avgWatts} W",
+                    style = RaceNumeral,
+                    color = if (uiState.effortPower.isEmpty()) OrColors.OnSurfaceMuted else if (coach.avgOnPace) TrialPalette.Boost else TrialPalette.Push,
+                )
+                coach.paceWatts?.let {
+                    Text(
+                        text = "  vs $it W ${if (uiState.target != null) "target" else "best"}",
+                        style = OrType.Body,
+                        color = OrColors.OnSurfaceMuted,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(OrSpacing.md)) {
+                LegendDot(OrColors.Accent, "You")
+                if (uiState.bestGhost != null) LegendDot(GhostLine, "Best")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(OrSpacing.md)) {
+                LegendDot(OrColors.Info, if (uiState.target != null) "Target" else "Best avg")
+                LegendDot(if (coach.avgOnPace) TrialPalette.Boost else TrialPalette.Push, "Your avg")
+            }
+        }
+    }
+}
+
+/** The four numbers that decide the race, each against its rival. */
+@Composable
+private fun DuelGrid(uiState: TimeTrialRideUiState, modifier: Modifier = Modifier) {
+    val coach = uiState.coach
+    val metrics = uiState.ride.metrics
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val need = coach.neededWatts
+            if (need != null) {
+                DuelTile(
+                    label = "NEED",
+                    value = "$need W",
+                    versus = "now ${coach.powerNow} W",
+                    color = if (coach.powerNow >= need) TrialPalette.Boost else TrialPalette.Push,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+            } else {
+                DuelTile(
+                    label = "TRENDING",
+                    value = "%.0f kJ".format(uiState.projection.projectedKj),
+                    versus = "at ${uiState.projection.trendWatts} W",
+                    color = OrColors.Accent,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+            }
+            DuelTile(
+                label = coach.rivalName?.let { if (coach.ahead) "AHEAD" else "BEHIND" } ?: "OUTPUT",
+                value = coach.gapSec?.let { signedSeconds(it) } ?: "%.1f kJ".format(uiState.projection.liveKj),
+                versus = coach.gapKj?.let { "%+.1f kJ vs ${coach.rivalName?.lowercase()}".format(it) },
+                color = if (coach.gapSec == null) OrColors.OnBackground else if (coach.ahead) TrialPalette.Boost else TrialPalette.Push,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            DuelTile(
+                label = "RESISTANCE",
+                value = "${metrics.resistancePercent}",
+                versus = coach.ghostResistanceNow?.let { "ghost $it here" } ?: "avg ${uiState.ride.aggregates.avgResistance}",
+                color = coach.ghostResistanceNow?.let { if (metrics.resistancePercent >= it) TrialPalette.Boost else TrialPalette.Push } ?: OrColors.OnBackground,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            DuelTile(
+                label = "CADENCE",
+                value = "${metrics.cadenceRpm}",
+                versus = coach.ghostCadenceNow?.let { "ghost $it rpm" } ?: "avg ${uiState.ride.aggregates.avgCadence} rpm",
+                color = coach.ghostCadenceNow?.let { if (metrics.cadenceRpm >= it - TrialCoach.CADENCE_SLACK) TrialPalette.Boost else TrialPalette.Push } ?: OrColors.OnBackground,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
+    }
+}
+
+/** During the warm-up: what the rider is about to race, including how the best was ridden. */
+@Composable
+private fun WarmupBrief(uiState: TimeTrialRideUiState, modifier: Modifier = Modifier) {
+    val best = uiState.best
+    RacePanel(modifier = modifier) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(text = "TODAY'S RIVAL", style = RaceEyebrow, color = OrColors.OnSurfaceMuted)
+            Text(text = TrialLabels.toBeat(best, uiState.target), style = OrType.Subtitle, color = OrColors.OnBackground)
+            if (best != null && best.hasDetail) {
+                Text(
+                    text = "Your best rode at resistance ${best.resistance.average().roundToInt()} and ${best.cadence.average().roundToInt()} rpm on average.",
+                    style = OrType.Body,
+                    color = TrialPalette.Ghost,
+                )
+            }
+            Text(
+                text = "Swipe left for the tunnel: race your ghost lane by lane.",
+                style = OrType.Caption,
+                color = OrColors.OnSurfaceMuted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DonePanel(uiState: TimeTrialRideUiState, modifier: Modifier = Modifier) {
+    val outcome = uiState.outcome
+    RacePanel(modifier = modifier, glow = if (outcome?.newBest == true) TrialPalette.Boost else null) {
+        if (outcome == null) {
+            Text("Saving your result…", style = OrType.Subtitle, color = OrColors.OnSurfaceMuted)
+            return@RacePanel
+        }
+        Column {
+            Text(text = "${uiState.durationMin}-MINUTE RESULT", style = RaceEyebrow, color = OrColors.OnSurfaceMuted)
+            Text(
+                text = "%.1f kJ".format(outcome.result.outputKj),
+                style = OrType.MetricPrimary.copy(fontStyle = FontStyle.Italic, fontWeight = FontWeight.Black),
+                color = if (outcome.newBest) TrialPalette.Boost else OrColors.OnBackground,
+            )
+            Text(text = TrialLabels.placing(outcome), style = RaceShout, color = if (outcome.newBest) TrialPalette.Boost else OrColors.OnBackground)
+            Text(
+                text = TrialLabels.resultDetail(outcome, uiState.target),
+                style = OrType.Body,
+                color = OrColors.OnSurfaceMuted,
+                modifier = Modifier.padding(top = OrSpacing.sm),
+            )
+            if (!outcome.saved) {
+                Text(
+                    text = "Couldn't save this result to the leaderboard (storage error).",
+                    style = OrType.Body,
+                    color = TrialPalette.Push,
+                    modifier = Modifier.padding(top = OrSpacing.sm),
+                )
+            }
+        }
     }
 }
 
@@ -193,88 +469,6 @@ private fun TrialClock(phase: TrialPhase, durationMin: Int) {
     }
 }
 
-@Composable
-private fun WarmupPanel(uiState: TimeTrialRideUiState, onSkipWarmup: () -> Unit) {
-    Column {
-        Text(
-            text = "Warm up. The ${uiState.durationMin}-minute clock starts at zero.",
-            style = OrType.Subtitle,
-            color = OrColors.OnBackground,
-        )
-        Text(
-            text = TrialLabels.toBeat(uiState.best, uiState.target),
-            style = OrType.Body,
-            color = OrColors.OnSurfaceMuted,
-            modifier = Modifier.padding(top = OrSpacing.sm),
-        )
-        OrSecondaryButton(
-            text = "Start now",
-            onClick = onSkipWarmup,
-            modifier = Modifier.padding(top = OrSpacing.md),
-        )
-    }
-}
-
-@Composable
-private fun EffortPanel(uiState: TimeTrialRideUiState) {
-    Column {
-        val standing = uiState.standing
-        if (standing != null) {
-            StandingReadout(standing)
-        } else {
-            // A first attempt: nothing to race, so show the output and where it is heading.
-            OrEyebrow("Output so far")
-            Text(
-                text = "%.1f kJ".format(uiState.projection.liveKj),
-                style = OrType.MetricPrimary,
-                color = OrColors.OnBackground,
-            )
-            OrEyebrow("Trending")
-            Text(
-                text = "%.0f kJ at ${uiState.projection.trendWatts} W".format(uiState.projection.projectedKj),
-                style = OrType.Subtitle,
-                color = OrColors.OnBackground,
-            )
-        }
-        uiState.target?.let { target ->
-            Spacer(Modifier.height(OrSpacing.sm))
-            Text(
-                text = TrialLabels.targetLine(target),
-                style = OrType.Body,
-                color = toneFor(target.onPace),
-            )
-        }
-    }
-}
-
-@Composable
-private fun DonePanel(uiState: TimeTrialRideUiState) {
-    val outcome = uiState.outcome
-    if (outcome == null) {
-        Text("Saving your result…", style = OrType.Subtitle, color = OrColors.OnSurfaceMuted)
-        return
-    }
-    Column {
-        OrEyebrow("${uiState.durationMin}-minute result")
-        Text(
-            text = "%.1f kJ".format(outcome.result.outputKj),
-            style = OrType.MetricPrimary,
-            color = if (outcome.newBest) OrColors.Success else OrColors.OnBackground,
-        )
-        Text(
-            text = TrialLabels.placing(outcome),
-            style = OrType.Subtitle,
-            color = OrColors.OnBackground,
-        )
-        Text(
-            text = TrialLabels.resultDetail(outcome, uiState.target),
-            style = OrType.Body,
-            color = OrColors.OnSurfaceMuted,
-            modifier = Modifier.padding(top = OrSpacing.sm),
-        )
-    }
-}
-
 /** The screen's wording, kept apart from the composables so it can be unit-tested. */
 object TrialLabels {
     /** The big clock: time left in the warm-up or the effort, then the ride's own elapsed time. */
@@ -282,6 +476,14 @@ object TrialLabels {
         is TrialPhase.Warmup -> TimeFormat.elapsed(phase.remainingSec)
         is TrialPhase.Effort -> TimeFormat.elapsed(phase.remainingSec)
         TrialPhase.Done -> TimeFormat.elapsed(rideElapsedSec)
+    }
+
+    /** The coach during the warm-up: what is coming, and a count-in for the last ten seconds. */
+    fun warmupCue(phase: TrialPhase.Warmup, best: TrialResult?, target: TargetStanding?): CoachCue = when {
+        phase.remainingSec <= 10 -> CoachCue("${phase.remainingSec}…", "Clock starts at zero. Go hard from the gun.", CueTone.FINAL)
+        target != null -> CoachCue("WARM UP", "Target ${target.targetWatts} W for %.0f kJ. Spin easy until the clock runs out.".format(target.targetKj), CueTone.READY)
+        best != null -> CoachCue("WARM UP", "Your ghost averaged ${best.avgWatts} W. Spin easy until the clock runs out.", CueTone.READY)
+        else -> CoachCue("WARM UP", "First attempt at this length: you set the mark.", CueTone.READY)
     }
 
     fun clockCaption(phase: TrialPhase, durationMin: Int): String = when (phase) {

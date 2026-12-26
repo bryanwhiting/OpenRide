@@ -35,7 +35,7 @@ import dev.digitalducktape.openride.ui.designsystem.component.OrTile
 @Composable
 fun TimeTrialSetupRoute(
     viewModel: TimeTrialSetupViewModel,
-    onStartTrial: (durationMin: Int, warmupMin: Int, targetJoules: Long) -> Unit,
+    onStartTrial: (durationMin: Int, warmupMin: Int, targetJoules: Long, rideOrDie: Boolean) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -46,7 +46,10 @@ fun TimeTrialSetupRoute(
         onPickWarmup = viewModel::pickWarmup,
         onPickTarget = viewModel::pickTarget,
         onNudgeCustom = viewModel::nudgeCustom,
-        onStart = { if (viewModel.startRide()) onStartTrial(uiState.durationMin, uiState.warmupMin, uiState.targetJoules ?: 0L) },
+        onPickRideOrDie = viewModel::pickRideOrDie,
+        onStart = {
+            if (viewModel.startRide()) onStartTrial(uiState.durationMin, uiState.warmupMin, uiState.targetJoules ?: 0L, uiState.rideOrDie)
+        },
         onBack = onBack,
         modifier = modifier,
     )
@@ -66,6 +69,7 @@ fun TimeTrialSetupScreen(
     onStart: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onPickRideOrDie: (Boolean) -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -128,9 +132,25 @@ fun TimeTrialSetupScreen(
                     color = OrColors.OnSurfaceMuted,
                     modifier = Modifier.padding(top = OrSpacing.sm),
                 )
-                Spacer(Modifier.weight(1f))
+                OrEyebrow("Mode", modifier = Modifier.padding(top = OrSpacing.lg))
+                Row(
+                    modifier = Modifier.padding(top = OrSpacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(OrSpacing.sm),
+                ) {
+                    OrChip(text = "Standard", selected = !uiState.rideOrDie, onClick = { onPickRideOrDie(false) })
+                    if (uiState.rideOrDieAvailable) {
+                        OrChip(text = "Ride or Die", selected = uiState.rideOrDie, onClick = { onPickRideOrDie(true) })
+                    }
+                }
+                Text(
+                    text = TimeTrialSetupLabels.modeCaption(uiState),
+                    style = OrType.Caption,
+                    color = if (uiState.rideOrDie) TrialPalette.Push else OrColors.OnSurfaceMuted,
+                    modifier = Modifier.padding(top = OrSpacing.sm),
+                )
+                Spacer(Modifier.weight(1f).padding(top = OrSpacing.sm))
                 OrPrimaryButton(
-                    text = "Start ${uiState.durationMin}-minute trial",
+                    text = if (uiState.rideOrDie) "Start ${uiState.durationMin}-minute Ride or Die" else "Start ${uiState.durationMin}-minute trial",
                     onClick = onStart,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -139,6 +159,19 @@ fun TimeTrialSetupScreen(
                 OrEyebrow("${uiState.durationMin}-minute leaderboard", color = OrColors.Accent)
                 Board(uiState.board, modifier = Modifier.padding(top = OrSpacing.sm))
             }
+        }
+    }
+}
+
+/** The setup screen's wording for the mode picker. */
+object TimeTrialSetupLabels {
+    fun modeCaption(uiState: TimeTrialSetupUiState): String {
+        val pct = (RideOrDie.BEHIND_FRACTION * 100).toInt()
+        val pace = if (uiState.targetJoules != null) "the target's pace" else "your best"
+        return when {
+            !uiState.rideOrDieAvailable -> "Ride or Die unlocks once you have a best or a target at this length."
+            uiState.rideOrDie -> "Fall $pct% behind $pace and you get ${RideOrDie.GRACE_SEC} s to recover, or the trial dies."
+            else -> "Ride or Die: fall $pct% behind and stay there ${RideOrDie.GRACE_SEC} s, and the trial dies."
         }
     }
 }

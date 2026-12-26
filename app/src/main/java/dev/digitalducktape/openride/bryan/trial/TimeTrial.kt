@@ -16,6 +16,9 @@ object TimeTrialOptions {
 /**
  * One finished time trial: the track record's unit. [power] is the rider's watts for each
  * second of the timed effort (warm-up excluded), kept so any attempt can be replayed as a ghost.
+ * [resistance] and [cadence] run alongside it, second for second, so the coach can say what
+ * the ghost was doing at any moment. Attempts recorded before they were kept have them empty
+ * until [TrialBackfill] recovers them from the saved ride.
  */
 @Serializable
 data class TrialResult(
@@ -24,15 +27,33 @@ data class TrialResult(
     val warmupMin: Int,
     val finishedEpochMs: Long,
     val power: List<Int>,
+    val resistance: List<Int> = emptyList(),
+    val cadence: List<Int> = emptyList(),
 ) {
-    val joules: Long get() = power.sumOf { it.toLong() }
+    /** Resistance and cadence are known for every second of the effort. */
+    val hasDetail: Boolean get() = resistance.size == power.size && cadence.size == power.size && power.isNotEmpty()
+
+    /** The resistance the attempt was riding at second [tSec], or `null` when it is not known. */
+    fun resistanceAt(tSec: Int): Int? = if (hasDetail) resistance.getOrNull(tSec) else null
+
+    /** The cadence the attempt was riding at second [tSec], or `null` when it is not known. */
+    fun cadenceAt(tSec: Int): Int? = if (hasDetail) cadence.getOrNull(tSec) else null
+
+    // Worked out once per attempt: the live screen asks for these several times a second, and a
+    // stable ghost lets the charts' remember() keep their smoothed lines between frames.
+    val joules: Long by lazy { power.sumOf { it.toLong() } }
 
     val outputKj: Double get() = joules / 1000.0
 
     val avgWatts: Int get() = if (power.isEmpty()) 0 else (joules / power.size).toInt()
 
-    /** This attempt as a ghost to ride against. */
-    fun toGhost(): GhostTrack = GhostTrack(rideId = 0, startEpochMs = finishedEpochMs, powerBySec = power.toIntArray())
+    /** [power] smoothed the way the charts and the coach read it. */
+    val smoothedPower: FloatArray by lazy { GhostMath.smooth(power.toIntArray()) }
+
+    private val ghost: GhostTrack by lazy { GhostTrack(rideId = 0, startEpochMs = finishedEpochMs, powerBySec = power.toIntArray()) }
+
+    /** This attempt as a ghost to ride against; the same instance every time. */
+    fun toGhost(): GhostTrack = ghost
 }
 
 /** How the rider sets an output target for a trial. */
@@ -81,6 +102,8 @@ data class TrialOutcome(
     val attempts: Int,
     /** The best before this attempt, `null` for a first attempt. */
     val previousBest: TrialResult?,
+    /** `false` when the attempt could not be written to the track record. */
+    val saved: Boolean = true,
 ) {
     val newBest: Boolean get() = rank == 1
 }
@@ -165,5 +188,54 @@ object TimeTrialMath {
         val trend = if (window == 0) 0 else effortPower.subList(done - window, done).sum() / window
         val projected = joules + trend.toLong() * (durationSec - done).coerceAtLeast(0)
         return TrialProjection(liveKj = joules / 1000.0, trendWatts = trend, projectedKj = projected / 1000.0)
+    }
+}
+
+/**
+ * Recovers an old attempt's resistance and cadence from the ride it was part of. A trial only
+ * kept its power, but the ride's samples hold all three, so the effort is found inside the ride
+ * by sliding its power along the ride's and taking the best fit.
+ */
+object TrialBackfill {
+    /** How closely the effort must match the ride, as mean watts off per second. */
+    const val MAX_MEAN_ERROR_W = 12.0
+
+    /** How much of the effort the fit is judged on; enough to be unique, short enough to be quick. */
+    private const val PROBE_SEC = 180
+
+    /**
+     * The ride second the effort starts at inside [ridePower], or `null` when nothing fits within
+     * [MAX_MEAN_ERROR_W].
+     */
+    fun align(effortPower: List<Int>, ridePower: IntArray): Int? {
+        if (effortPower.isEmpty() || ridePower.size < effortPower.size) return null
+        val probe = min(PROBE_SEC, effortPower.size)
+        var bestOffset = -1
+        var bestError = Long.MAX_VALUE
+        for (offset in 0..(ridePower.size - effortPower.size)) {
+            var error = 0L
+            for (i in 0 until probe) {
+                error += kotlin.math.abs(ridePower[offset + i] - effortPower[i])
+                if (error >= bestError) break
+            }
+            if (error < bestError) {
+                bestError = error
+                bestOffset = offset
+            }
+        }
+        return bestOffset.takeIf { it >= 0 && bestError.toDouble() / probe <= MAX_MEAN_ERROR_W }
+    }
+
+    /**
+     * [result] with resistance and cadence filled in from a ride's per-second series, or `null`
+     * when the effort cannot be found in it.
+     */
+    fun fill(result: TrialResult, ridePower: IntArray, rideResistance: IntArray, rideCadence: IntArray): TrialResult? {
+        val start = align(result.power, ridePower) ?: return null
+        val end = start + result.power.size
+        return result.copy(
+            resistance = rideResistance.copyOfRange(start, end).toList(),
+            cadence = rideCadence.copyOfRange(start, end).toList(),
+        )
     }
 }

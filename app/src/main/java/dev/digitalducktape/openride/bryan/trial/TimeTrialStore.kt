@@ -11,7 +11,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.SerializationException
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 
 /**
  * The time-trial track record, in one JSON file of its own in the app's private storage. It is
@@ -38,7 +41,15 @@ class TimeTrialStore(
     /** Reads the file once; later calls return what is already in memory. */
     suspend fun load(): List<TrialResult> = mutex.withLock {
         if (!loaded) {
-            _results.value = withContext(io) { read() }
+            _results.value = withContext(io) {
+                try {
+                    read()
+                } catch (e: IOException) {
+                    // Could not read it at all: show nothing, and never write over what is there.
+                    blocked = true
+                    emptyList()
+                }
+            }
             loaded = true
         }
         _results.value
@@ -56,25 +67,68 @@ class TimeTrialStore(
         }
     }
 
-    /** An unreadable file is set aside rather than overwritten, so a bad write can be recovered by hand. */
-    private fun read(): List<TrialResult> {
-        if (!file.exists()) return emptyList()
-        return runCatching { json.decodeFromString(TrackRecord.serializer(), file.readText()).results }
-            .getOrElse {
-                file.renameTo(File(file.parentFile, file.name + ".unreadable"))
-                emptyList()
-            }
+    /**
+     * Swaps [old] for [new] in place and writes the file: used to add the detail an older attempt
+     * was saved without. Does nothing if [old] is no longer in the record.
+     */
+    suspend fun replace(old: TrialResult, new: TrialResult) {
+        load()
+        mutex.withLock {
+            val index = _results.value.indexOf(old)
+            if (index < 0) return
+            val after = _results.value.toMutableList().also { it[index] = new }
+            withContext(io) { write(after) }
+            _results.value = after
+        }
     }
 
-    /** Writes to a temporary file first, so a crash mid-write cannot leave half a track record. */
-    private fun write(results: List<TrialResult>) {
-        file.parentFile?.mkdirs()
-        val temp = File(file.parentFile, file.name + ".tmp")
-        temp.writeText(json.encodeToString(TrackRecord.serializer(), TrackRecord(results = results)))
-        if (!temp.renameTo(file)) {
-            file.delete()
-            check(temp.renameTo(file)) { "Could not save the time-trial track record" }
+    /**
+     * Reads the record. A file that does not parse is set aside under a name of its own (never
+     * over an earlier one) so it can be recovered by hand; if it cannot be moved, nothing loads
+     * and [write] refuses to replace it. A plain I/O error is thrown, not taken for corruption.
+     * A finished temporary file with no record beside it (a write cut off between the two
+     * steps) is taken as the record.
+     */
+    private fun read(): List<TrialResult> {
+        val temp = tempFile()
+        if (!file.exists() && temp.exists()) {
+            decode(temp.readText())?.let { return it }
         }
+        if (!file.exists()) return emptyList()
+        return decode(file.readText()) ?: run {
+            val aside = File(file.parentFile, "${file.name}.unreadable-${System.currentTimeMillis()}")
+            if (!file.renameTo(aside)) blocked = true
+            emptyList()
+        }
+    }
+
+    private fun decode(text: String): List<TrialResult>? = try {
+        json.decodeFromString(TrackRecord.serializer(), text).results
+    } catch (e: SerializationException) {
+        null
+    } catch (e: IllegalArgumentException) {
+        null
+    }
+
+    /** Set when an unreadable record could not be moved aside: writing would destroy it. */
+    private var blocked = false
+
+    private fun tempFile() = File(file.parentFile, file.name + ".tmp")
+
+    /**
+     * Writes to a temporary file, flushes it to the disk, then renames it over the record, so
+     * neither a crash nor a power cut can leave half a track record. If the rename fails, the old
+     * record stays as it was and this throws.
+     */
+    private fun write(results: List<TrialResult>) {
+        if (blocked) throw IOException("The time-trial record is unreadable and could not be moved aside; not overwriting it")
+        file.parentFile?.mkdirs()
+        val temp = tempFile()
+        FileOutputStream(temp).use { out ->
+            out.write(json.encodeToString(TrackRecord.serializer(), TrackRecord(results = results)).toByteArray())
+            out.fd.sync()
+        }
+        if (!temp.renameTo(file)) throw IOException("Could not save the time-trial track record")
     }
 
     companion object {

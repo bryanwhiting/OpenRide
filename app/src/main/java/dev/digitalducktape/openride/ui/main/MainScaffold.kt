@@ -257,7 +257,7 @@ fun MainScaffold(
                 )
             }
             composable(dev.digitalducktape.openride.bryan.BryanNav.Tab) {
-                dev.digitalducktape.openride.bryan.BryanTabRoute(outerNavController)
+                dev.digitalducktape.openride.bryan.BryanTabRoute(outerNavController, appContainer)
             }
             composable(MainTabs.Profile) {
                 val webhookState by remember(activeProfile?.uuid) {

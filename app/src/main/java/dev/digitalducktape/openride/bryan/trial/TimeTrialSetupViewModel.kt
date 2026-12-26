@@ -42,6 +42,9 @@ data class TimeTrialSetupUiState(
     val targetJoules: Long? = null,
     /** What the target is and where it comes from, in words. */
     val targetCaption: String = "No target. Just beat your best.",
+    /** Ride or Die picked, and whether it can be: it needs a best or a target to judge against. */
+    val rideOrDie: Boolean = false,
+    val rideOrDieAvailable: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_CUSTOM_KJ = 100
@@ -50,6 +53,8 @@ data class TimeTrialSetupUiState(
 
 /** The target picker's inputs, bundled so the screen state's combine stays within five flows. */
 private data class TargetPick(val choice: TargetChoice, val customKj: Int)
+
+private data class Picks(val duration: Int, val warmup: Int, val target: TargetPick, val rideOrDie: Boolean)
 
 /** The target picker's wording. */
 object TargetLabels {
@@ -98,7 +103,10 @@ class TimeTrialSetupViewModel(
     private val warmupMin = MutableStateFlow(TimeTrialOptions.DEFAULT_WARMUP_MIN)
     private val loaded = MutableStateFlow(false)
     private val target = MutableStateFlow(TargetPick(TargetChoice.NONE, TimeTrialSetupUiState.DEFAULT_CUSTOM_KJ))
-    private val picks = combine(durationMin, warmupMin, target) { duration, warmup, target -> Triple(duration, warmup, target) }
+    private val rideOrDie = MutableStateFlow(false)
+    private val picks = combine(durationMin, warmupMin, target, rideOrDie) { duration, warmup, target, rod ->
+        Picks(duration, warmup, target, rod)
+    }
 
     init {
         viewModelScope.launch {
@@ -112,7 +120,7 @@ class TimeTrialSetupViewModel(
         store.results,
         activeProfileHolder.activeProfileId,
         loaded,
-    ) { (duration, warmup, target), results, profileId, loaded ->
+    ) { (duration, warmup, target, rod), results, profileId, loaded ->
         val mine = results.filter { it.profileId == profileId }
         val board = if (profileId == null) emptyList() else TimeTrialMath.board(mine, profileId, duration)
         val best = board.firstOrNull()
@@ -141,6 +149,8 @@ class TimeTrialSetupViewModel(
             availableTargets = available,
             targetJoules = joules,
             targetCaption = TargetLabels.caption(choice, joules, duration, best, monthBest),
+            rideOrDie = rod && (best != null || joules != null),
+            rideOrDieAvailable = best != null || joules != null,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TimeTrialSetupUiState())
 
@@ -150,6 +160,11 @@ class TimeTrialSetupViewModel(
 
     fun pickWarmup(minutes: Int) {
         warmupMin.value = minutes
+    }
+
+    /** Switches Ride or Die on or off. */
+    fun pickRideOrDie(on: Boolean) {
+        rideOrDie.value = on
     }
 
     /** Picks how the target is set. */

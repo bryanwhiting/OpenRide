@@ -179,7 +179,8 @@ class TimeTrialTest {
         val store = TimeTrialStore(file, Dispatchers.Unconfined)
 
         assertEquals(emptyList<TrialResult>(), store.load())
-        assertEquals("{not json", File(folder.root, "time_trials.json.unreadable").readText())
+        val aside = folder.root.listFiles().orEmpty().single { it.name.startsWith("time_trials.json.unreadable") }
+        assertEquals("{not json", aside.readText())
         store.add(attempt(200))
         assertEquals(1, TimeTrialStore(file, Dispatchers.Unconfined).load().size)
     }

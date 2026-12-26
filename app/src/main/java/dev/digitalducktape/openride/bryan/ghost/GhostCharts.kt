@@ -60,6 +60,7 @@ internal fun GhostCharts(
                 minSpanSec = minSpanSec,
                 targetWatts = pace?.watts,
                 paceLabel = pace?.label ?: "Target",
+                avgWatts = if (myPower.isEmpty()) null else (myPower.sumOf { it.toLong() } / myPower.size).toInt(),
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(top = OrSpacing.sm),
             )
         }
@@ -138,6 +139,8 @@ internal fun CumulativeChart(
     minSpanSec: Int = 0,
     targetKj: Double? = null,
     targetSpanSec: Int = 0,
+    /** Off for a small chart, where the kJ labels would crowd the lines. */
+    showValueAxis: Boolean = true,
 ) {
     val ghostLine = remember(ghost) { ghost?.let { GhostMath.cumulativeKj(it.powerSeries()) } ?: FloatArray(0) }
     val myLine = remember(myPower) { GhostMath.cumulativeKj(myPower.toIntArray()) }
@@ -171,7 +174,7 @@ internal fun CumulativeChart(
             val value = maxValue * step / 4
             val y = yFor(value)
             drawLine(color = gridColor, start = Offset(0f, y), end = Offset(width, y), strokeWidth = 1f)
-            if (step > 0) {
+            if (step > 0 && showValueAxis) {
                 val label = GhostChartLabels.axisKj(value)
                 // On the left: the lines climb to the right, so the right edge is where they end.
                 drawContext.canvas.nativeCanvas.drawText(label, 4.dp.toPx(), y - 4.dp.toPx(), labelPaint)

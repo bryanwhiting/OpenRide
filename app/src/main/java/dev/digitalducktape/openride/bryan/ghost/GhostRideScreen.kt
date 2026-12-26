@@ -159,6 +159,10 @@ fun GhostRideContent(
 /** The ghost's line and legend colour: muted, so the rider's accent line reads on top of it. */
 internal val GhostLine = OrColors.OnSurfaceMuted
 
+/** The rider's average line: green at or above the pace, orange below it. */
+internal val AvgAboveColor = androidx.compose.ui.graphics.Color(0xFF3DF5A0)
+internal val AvgBelowColor = androidx.compose.ui.graphics.Color(0xFFFF5A36)
+
 private val ghostDateFormatter = DateTimeFormatter.ofPattern("MMM d")
 
 private fun elapsedLabel(ghost: GhostLoad): String = when (ghost) {
@@ -293,6 +297,12 @@ internal fun GhostChart(
     targetWatts: Int? = null,
     /** What that line is called on the chart. */
     paceLabel: String = "Target",
+    /**
+     * The rider's average over the ride so far, drawn as a level line in green when it is at or
+     * above [targetWatts] and orange when below, with the band between the two shaded. `null`
+     * hides it.
+     */
+    avgWatts: Int? = null,
 ) {
     val ghostLine = remember(ghost) { ghost?.let { GhostMath.smooth(it.powerSeries()) } ?: FloatArray(0) }
     val myLine = remember(myPower) { GhostMath.smooth(myPower.toIntArray()) }
@@ -372,7 +382,41 @@ internal fun GhostChart(
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(10.dp.toPx(), 8.dp.toPx())),
             )
             val targetPaint = android.graphics.Paint(labelPaint).apply { color = targetColor.toArgb() }
-            drawContext.canvas.nativeCanvas.drawText("$paceLabel $targetWatts W", 4.dp.toPx(), y - 6.dp.toPx(), targetPaint)
+            // Below the line when the rider's average sits above it, so the two labels never meet.
+            val avgAbove = avgWatts != null && avgWatts > targetWatts && myLine.isNotEmpty()
+            val ty = if (avgAbove) y + labelPaint.textSize + 4.dp.toPx() else y - 6.dp.toPx()
+            drawContext.canvas.nativeCanvas.drawText("$paceLabel $targetWatts W", 4.dp.toPx(), ty, targetPaint)
+        }
+
+        if (avgWatts != null && avgWatts > 0 && myLine.isNotEmpty()) {
+            val onPace = targetWatts == null || targetWatts <= 0 || avgWatts >= targetWatts
+            val avgColor = if (onPace) AvgAboveColor else AvgBelowColor
+            val y = yFor(avgWatts.toFloat())
+            if (targetWatts != null && targetWatts > 0) {
+                // The band between the average and the pace: the margin, or the shortfall.
+                val ty = yFor(targetWatts.toFloat())
+                drawRect(
+                    color = avgColor.copy(alpha = 0.14f),
+                    topLeft = Offset(0f, minOf(y, ty)),
+                    size = androidx.compose.ui.geometry.Size(width, kotlin.math.abs(ty - y)),
+                )
+            }
+            drawLine(
+                color = avgColor,
+                start = Offset(0f, y),
+                end = Offset(width, y),
+                strokeWidth = 3.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 5.dp.toPx())),
+            )
+            val avgPaint = android.graphics.Paint(labelPaint).apply {
+                color = avgColor.toArgb()
+                isFakeBoldText = true
+            }
+            val label = "Your avg $avgWatts W"
+            // Above the line when it is the higher of the two, below it when it is the lower.
+            val higher = targetWatts == null || targetWatts <= 0 || avgWatts > targetWatts
+            val ly = if (higher) y - 6.dp.toPx() else y + labelPaint.textSize + 4.dp.toPx()
+            drawContext.canvas.nativeCanvas.drawText(label, 4.dp.toPx(), ly, avgPaint)
         }
 
         if (myLine.isNotEmpty()) {
