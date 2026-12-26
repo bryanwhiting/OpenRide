@@ -4,9 +4,15 @@ import android.content.Context
 import android.content.Intent
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.provider.Settings
 import android.util.Log
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,7 +32,8 @@ import kotlinx.coroutines.runInterruptible
  * explains there how the two share a tablet: the board should have one reader at a time.
  *
  * The original Bike is read through Peloton's `SensorData` service ([SensorDataLink]), the Bike+
- * over USB ([BikePlusUsbLink]). Both only ever ask for readings.
+ * over USB ([BikePlusUsbLink]). Both only ever ask for readings. A regular Bike with Peloton's
+ * newer tablet falls back to the numbers Peloton's workout service publishes ([WorkoutMetricsLink]).
  *
  * While this holds the board, Peloton's own app can't read it. So it lets go whenever [wanted]
  * is false (OpenRide in the background with no ride recording) and takes it up again after.
@@ -38,6 +45,7 @@ class DirectBikeDataSource internal constructor(
     private val scope: CoroutineScope,
     private val wanted: Flow<Boolean>,
     private val io: CoroutineContext,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
     /** The link for this bike, or null when it has no board OpenRide can read. */
     private val newLink: (mayAskForUsb: () -> Boolean) -> BikeBoardLink?,
 ) : BoundBikeDataSource {
@@ -59,6 +67,9 @@ class DirectBikeDataSource internal constructor(
     override var framesReceived: Long = 0L
         private set
 
+    private val ioFailures = AtomicInteger(0)
+    override val consecutiveIoFailures: Int get() = ioFailures.get()
+
     private val failure = BindFailure(TAG)
     override val bindFailure: String? get() = failure.reason
 
@@ -66,10 +77,16 @@ class DirectBikeDataSource internal constructor(
 
     override fun start() {
         if (job?.isActive == true) return
+        ioFailures.set(0)
         failure.pending()
         job = scope.launch {
             wanted.distinctUntilChanged().collectLatest { wanted ->
-                if (wanted) keepReading() else Log.i(TAG, "in the background with no ride: board released")
+                if (wanted) {
+                    keepReading()
+                } else {
+                    ioFailures.set(0)
+                    Log.i(TAG, "in the background with no ride: board released")
+                }
             }
         }
     }
@@ -77,6 +94,7 @@ class DirectBikeDataSource internal constructor(
     override fun stop() {
         job?.cancel()
         job = null
+        ioFailures.set(0)
         _connectionState.value = ConnectionState.Unavailable
     }
 
@@ -88,17 +106,25 @@ class DirectBikeDataSource internal constructor(
             val link = newLink { !asked.also { asked = true } }
             if (link == null) {
                 failure.record("no board this app can read directly")
+                ioFailures.set(0)
             } else {
-                val before = framesReceived
+                var stable = false
                 try {
-                    readFrom(link)
+                    readFrom(link) { reading ->
+                        if (!stable && reading >= STABLE_SESSION) {
+                            stable = true
+                            ioFailures.set(0)
+                            retryMs = RETRY_MIN_MS
+                        }
+                    }
                 } catch (e: UsbPermissionNeeded) {
                     failure.record("${e.message}")
+                    ioFailures.set(0)
                     retryMs = RETRY_MIN_MS
                 } catch (e: IOException) {
                     failure.record("${link.name}: ${e.message}")
+                    if (stable) ioFailures.set(1) else ioFailures.incrementAndGet()
                 }
-                if (framesReceived != before) retryMs = RETRY_MIN_MS
             }
             delay(retryMs)
             retryMs = (retryMs * 2).coerceAtMost(RETRY_MAX_MS)
@@ -106,7 +132,8 @@ class DirectBikeDataSource internal constructor(
     }
 
     /** Opens [link] and publishes its readings until it fails or the reader is cancelled. */
-    private suspend fun readFrom(link: BikeBoardLink) {
+    private suspend fun readFrom(link: BikeBoardLink, onReading: (sinceFirst: Duration) -> Unit) {
+        var first: TimeMark? = null
         try {
             runInterruptible(io) { link.open() }
             while (true) {
@@ -118,6 +145,7 @@ class DirectBikeDataSource internal constructor(
                     failure.clear()
                     _connectionState.value = ConnectionState.Connected
                 }
+                onReading((first ?: timeSource.markNow().also { first = it }).elapsedNow())
                 delay(READ_INTERVAL_MS)
             }
         } finally {
@@ -133,14 +161,35 @@ class DirectBikeDataSource internal constructor(
         const val RETRY_MIN_MS = 1_000L
         const val RETRY_MAX_MS = 8_000L
 
+        /**
+         * How long a link must keep reading before it counts as a stable session that resets retry
+         * backoff and [consecutiveIoFailures]. Prevents a USB fight from sneaking one frame through
+         * and hammering the port every [RETRY_MIN_MS]. Time, not frames: the original Bike gives
+         * about 2.5 readings a second, the Bike+ many more.
+         */
+        val STABLE_SESSION = 5.seconds
+
         private fun linkFor(context: Context, mayAsk: () -> Boolean): BikeBoardLink? {
             val usb = context.getSystemService(UsbManager::class.java)
             val bikePlus = usb?.let(BikePlusUsbLink::find)
             return when {
                 usb != null && bikePlus != null -> BikePlusUsbLink(context, usb, bikePlus, mayAsk)
                 SensorDataLink.isOriginalBike(Build.MODEL) -> SensorDataLink(context)
+                isOriginalBikeOnNewTablet(context) ->
+                    FallbackLink(SensorDataLink(context), WorkoutMetricsLink(context))
                 else -> null
             }
+        }
+
+        /** Only when USB could be checked and has no Bike+ board on it. */
+        fun isOriginalBikeOnNewTablet(context: Context): Boolean {
+            val usb = context.getSystemService(UsbManager::class.java) ?: return false
+            return BikePlusUsbLink.find(usb) == null && SensorDataLink.isOriginalBikeOnNewTablet(
+                model = Build.MODEL,
+                device = Build.DEVICE,
+                platform = { Settings.Global.getString(context.contentResolver, "peloton_platform") },
+                readsBikes = { SensorDataLink.readsBikes(context) },
+            )
         }
 
         /**

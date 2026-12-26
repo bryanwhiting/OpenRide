@@ -97,7 +97,9 @@ and are available at runtime from the engine itself (`Engine.get_copyright_info(
 OpenRide's built-in bike reader is based on AfferFree v0.3.0 (https://github.com/doudar/AfferFree).
 Its board protocols and connections were ported to Kotlin, reading only, in `BikeBoardProtocol.kt`
 and `BikeBoardLink.kt` (`app/src/main/java/dev/digitalducktape/openride/core/sensor/`). OpenRide can
-also use the AfferFree app itself when the rider has installed it, through its two interface files,
+listen to Peloton's workout service, ported to Kotlin from AfferFree v0.3.3 (`WorkoutMetricsLink.kt`
+in the same folder and `MetricsUpdateSource.kt`), and
+use the AfferFree app itself when the rider has installed it, through its two interface files,
 with a source comment added (`app/src/main/aidl/org/afferfree/client/IAfferFree.aidl` and
 `IMetricsListener.aidl`).
 
@@ -193,7 +195,8 @@ Video courtesy of [Dareful](https://dareful.com), licensed under
 [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/).
 Changes: one frame, cropped and scaled, with OpenRide's ride overlay drawn over it. The README's
 `docs/screenshots/overlay_bubble.png`, `overlay_compact.png` and `overlay_expanded.png` show
-other frames of the same video, changed the same way. The credit
+other frames of the same video, changed the same way, and `docs/screenshots/class.png` and `docs/screenshots/class_fullscreen.png` use one in
+place of a class video. The credit
 is also in the release notes of the version that adds it, which the app shows on About & support.
 
 ## Third-party content at runtime

@@ -24,6 +24,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.digitalducktape.openride.core.data.RideSample
 import dev.digitalducktape.openride.core.music.NowPlaying
 import dev.digitalducktape.openride.core.ride.LiveAggregates
 import dev.digitalducktape.openride.core.ride.RideGoal
@@ -33,6 +34,7 @@ import dev.digitalducktape.openride.core.sensor.ConnectionState
 import dev.digitalducktape.openride.ui.designsystem.BikeWindow
 import dev.digitalducktape.openride.ui.designsystem.OrColors
 import dev.digitalducktape.openride.ui.designsystem.OrType
+import dev.digitalducktape.openride.ui.music.FullscreenRailTransportColumn
 import dev.digitalducktape.openride.ui.music.GutterMiniPlayerCard
 import dev.digitalducktape.openride.ui.theme.OpenRideTheme
 import java.io.File
@@ -56,22 +58,52 @@ class VideoRideHudSnapshots {
         val classMuted: Boolean = false,
         val hudVisible: Boolean = true,
         val nowPlaying: NowPlaying? = null,
+        val graphMetric: EffortGraphMetric = EffortGraphMetric.OUTPUT,
+        val remainingSec: Int? = null,
     )
+
+    private fun sampleIntervalWave(extreme: Boolean = false): List<RideSample> =
+        List(150) { t ->
+            val phase = t / 150.0
+            val baseW = when {
+                phase <= 0.10 -> 95.0
+                phase <= 0.28 -> 95.0 + ((phase - 0.10) / 0.18) * 75.0
+                phase <= 0.48 -> 170.0 + ((phase - 0.28) / 0.20) * 145.0
+                phase <= 0.64 -> 315.0 - ((phase - 0.48) / 0.16) * 225.0
+                phase <= 0.84 -> 90.0 + ((phase - 0.64) / 0.20) * 180.0
+                else -> 270.0 - ((phase - 0.84) / 0.16) * 45.0
+            }
+            val scale = if (extreme) 3.8 else 1.0
+            val power = (baseW * scale).toInt().coerceAtLeast(55)
+            val cadence = (68 + ((baseW - 90.0) / 225.0) * 34.0).toInt().coerceIn(55, 118)
+            val resistance = (32 + ((baseW - 90.0) / 225.0) * 26.0).toInt().coerceIn(22, 100)
+            val hr = (122 + ((baseW - 90.0) / 225.0) * 50.0).toInt().coerceIn(115, 184)
+            RideSample(
+                rideId = 0L,
+                tSec = t,
+                cadence = cadence,
+                resistance = resistance,
+                power = power,
+                heartRateBpm = hr,
+            )
+        }
 
     @Test
     fun snapshots() {
         val dir = System.getProperty("openride.snapshots")
         assumeTrue(dir != null)
 
+        val wave = sampleIntervalWave()
         val liveHr = InRideUiState(
             elapsedSec = 886,
             sessionState = RideSessionState.Active,
-            metrics = BikeMetrics(cadenceRpm = 67, resistancePercent = 44, powerWatts = 99, speedMph = 16.2),
-            aggregates = LiveAggregates(avgCadence = 59, maxCadence = 73, avgPower = 81, maxPower = 117, avgResistance = 44),
+            metrics = BikeMetrics(cadenceRpm = 88, resistancePercent = 48, powerWatts = 225, speedMph = 19.2),
+            aggregates = LiveAggregates(avgCadence = 79, maxCadence = 102, avgPower = 181, maxPower = 315, avgResistance = 44),
             distanceMiles = 3.65,
-            ftp = 180,
-            heartRateBpm = 142,
+            ftp = 200,
+            heartRateBpm = 158,
             heartRateConnectionState = ConnectionState.Connected,
+            recentSamples = wave,
         )
 
         // Built whole: `copy` would keep the old zone.
@@ -85,11 +117,14 @@ class VideoRideHudSnapshots {
             maxHeartRateBpm = 185,
             heartRateBpm = bpm,
             heartRatePaired = true,
+            recentSamples = wave,
             heartRateConnectionState = if (bpm != null) ConnectionState.Connected else ConnectionState.Disconnected,
         )
 
         val cases = listOf(
             Shot("video-hud-live-hr", liveHr),
+            Shot("video-hud-live-hr-no-ftp", liveHr.copy(ftp = null)),
+            Shot("video-hud-live-hr-cadence-graph", liveHr, graphMetric = EffortGraphMetric.CADENCE),
             Shot(
                 "video-hud-hr-off",
                 liveHr.copy(heartRateBpm = null, heartRatePaired = false, heartRateConnectionState = ConnectionState.Unavailable),
@@ -103,6 +138,7 @@ class VideoRideHudSnapshots {
                     aggregates = LiveAggregates(avgCadence = 101, maxCadence = 131, avgPower = 612, maxPower = 1388, avgResistance = 88),
                     distanceMiles = 41.07,
                     heartRateBpm = 184,
+                    recentSamples = sampleIntervalWave(extreme = true),
                 ),
             ),
             Shot(
@@ -135,7 +171,16 @@ class VideoRideHudSnapshots {
                 ),
             ),
             Shot("video-hud-hidden", liveHr, hudVisible = false),
+            Shot(
+                "video-hud-hidden-music",
+                liveHr,
+                hudVisible = false,
+                classMuted = true,
+                nowPlaying = NowPlaying("com.example.music", "Title", "Artist", null, null, isPlaying = true, canPrevious = true, canNext = true),
+            ),
             Shot("video-hud-hr-z3", withZones(138)),
+            Shot("video-hud-remaining", withZones(138), remainingSec = 914),
+            Shot("video-hud-hr-z4-graph", withZones(158), graphMetric = EffortGraphMetric.HEART_RATE),
             Shot("video-hud-hr-z5-warm", withZones(168)),
             Shot("video-hud-hr-z5-redline", withZones(184)),
             Shot("video-hud-hr-zones-lost", withZones(null)),
@@ -156,7 +201,10 @@ class VideoRideHudSnapshots {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .fillMaxHeight()
+                                .then(
+                                    if (shot.hudVisible) Modifier.fillMaxHeight()
+                                    else Modifier.padding(horizontal = FullscreenRailWidth).fillMaxWidth(),
+                                )
                                 .aspectRatio(16f / 9f)
                                 .background(
                                     Brush.verticalGradient(
@@ -172,7 +220,11 @@ class VideoRideHudSnapshots {
                             )
                         }
                         if (shot.hudVisible) {
-                            VideoElapsedPanel(uiState = shot.state, modifier = Modifier.align(Alignment.TopStart))
+                            VideoElapsedPanel(
+                                uiState = shot.state,
+                                modifier = Modifier.align(Alignment.TopStart),
+                                remainingSec = shot.remainingSec,
+                            )
                             Column(
                                 modifier = Modifier.align(Alignment.TopEnd),
                                 horizontalAlignment = Alignment.End,
@@ -199,11 +251,23 @@ class VideoRideHudSnapshots {
                                 }
                             }
                         } else {
-                            RestoreHudButton(onClick = {}, modifier = Modifier.align(Alignment.TopEnd))
+                            FullscreenControlRail(
+                                showMusicToggle = shot.classMuted && shot.nowPlaying != null,
+                                musicExpanded = true,
+                                onRestoreHud = {},
+                                onToggleMusic = {},
+                                modifier = Modifier.align(Alignment.TopEnd),
+                                expandedMusicContent = {
+                                    shot.nowPlaying?.let { FullscreenRailTransportColumn(it, {}, {}, {}, {}) }
+                                },
+                            )
                         }
                     }
                     if (shot.hudVisible) {
-                        VideoMetricsDock(uiState = shot.state)
+                        RideMetricsDock(
+                            uiState = shot.state,
+                            selectedGraphMetric = shot.graphMetric,
+                        )
                     }
                 }
             }

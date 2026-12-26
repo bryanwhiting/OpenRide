@@ -77,7 +77,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * was restarted. While our binding keeps the one service alive it doesn't probe again, and an
  * Affernet with no callback registered leaves the port alone, so the reader works next to it.
  * Only if the reader gets nothing that way within [READER_TRIAL_MS] is the binding closed and
- * Affernet asked to stop, in case that firmware does hold the port.
+ * Affernet asked to stop, in case that firmware does hold the port. Never on a regular Bike with
+ * the newer tablet: Peloton's workout service gets its numbers from Affernet, and they may be the
+ * only ones there are ([WorkoutMetricsLink]).
  *
  * ## Both answering
  *
@@ -123,7 +125,8 @@ class AffernetBikeDataSource(
     private val telemetry: Telemetry = NoOpTelemetry,
     private val afferFree: BoundBikeDataSource? = null,
     private val direct: BoundBikeDataSource? = null,
-    private val stopAffernet: () -> Unit = {},
+    /** Null where Affernet must be left running: it feeds the reader's own fallback. */
+    private val stopAffernet: (() -> Unit)? = {},
 ) : BikeDataSource {
 
     /**
@@ -142,7 +145,11 @@ class AffernetBikeDataSource(
         telemetry = telemetry,
         afferFree = AfferFreeBikeDataSource(context),
         direct = DirectBikeDataSource(context, scope, boardWanted),
-        stopAffernet = { DirectBikeDataSource.stopAffernet(context) },
+        stopAffernet = if (DirectBikeDataSource.isOriginalBikeOnNewTablet(context)) {
+            null
+        } else {
+            { DirectBikeDataSource.stopAffernet(context) }
+        },
     )
 
     private val affernetPaths = listOf(PATH_V1 to v1, PATH_BIKE to bikeInterface)
@@ -153,6 +160,17 @@ class AffernetBikeDataSource(
     @Volatile
     private var tookOver = false
 
+    /** Direct reader yielded to avoid USB contention with a permission-denied AfferFree provider. */
+    private val directYielded = AtomicBoolean(false)
+
+    /** True once the initial [READER_TRIAL_MS] window next to Affernet has completed. */
+    @Volatile
+    private var affernetTrialFinished = false
+
+    /** [BoundBikeDataSource.consecutiveIoFailures] already seen before Affernet was stopped. */
+    @Volatile
+    private var baselineIoFailures = 0
+
     /** The paths in the race right now, in the fixed order that settles a tie. */
     private val candidates: List<Pair<String, BoundBikeDataSource>>
         get() = if (tookOver) afferFreePath + directPath else affernetPaths + afferFreePath
@@ -162,6 +180,15 @@ class AffernetBikeDataSource(
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Unavailable)
     override val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+
+    private val _providerPermissionBlocked = MutableStateFlow(false)
+
+    /**
+     * `true` when [direct] yielded after repeated I/O errors while an installed AfferFree/Grupetto
+     * provider denied bind permission (Android's install-order normal-permission gap). Used to show
+     * an actionable offline banner instead of generic cable-check advice.
+     */
+    val providerPermissionBlocked: StateFlow<Boolean> = _providerPermissionBlocked.asStateFlow()
 
     /**
      * Which binder ended up feeding metrics, or `null` while the race is open (at start, or
@@ -247,17 +274,69 @@ class AffernetBikeDataSource(
             }
             // An installed AfferFree provider reads the same USB board, so let it answer before competing.
             if (afferFree != null && afferFree.bindFailure == null) delay(AFFERFREE_HEAD_START_MS)
-            if (activePath != null || direct == null) return@launch
+            if (activePath != null || direct == null || directYielded.get()) return@launch
+            if (afferFree?.accessDenied == true) {
+                Log.w(
+                    TAG,
+                    "AfferFree provider denied bind permission (${afferFree.bindFailure}); " +
+                        "trying direct reader (will yield if another app holds the board)",
+                )
+            }
             direct.start()
             if (waitForAffernetProbe) {
                 delay(READER_TRIAL_MS)
-                if (direct.framesReceived == 0L && activePath == null) {
+                if (directYielded.get()) return@launch
+                if (stopAffernet != null && direct.framesReceived == 0L && activePath == null) {
                     Log.w(TAG, "no reading next to Affernet; closing the bindings and asking it to stop")
                     affernetPaths.forEach { (_, source) -> source.stop() }
                     stopAffernet()
+                    baselineIoFailures = direct.consecutiveIoFailures
                 }
+                affernetTrialFinished = true
+            } else {
+                affernetTrialFinished = true
             }
         }
+    }
+
+    /**
+     * True once [direct] has hit [USB_CONTENTION_THRESHOLD] consecutive I/O errors while an
+     * installed AfferFree/Grupetto provider denied bind permission. If [direct] has not read any
+     * frame yet, waits until [affernetTrialFinished] so an original Bike serial lock from Affernet
+     * during [READER_TRIAL_MS] is not mistaken for contention with a stopped provider.
+     */
+    private fun shouldYieldDirect(): Boolean {
+        if (!tookOver || directYielded.get() || afferFree?.accessDenied != true) return false
+        val d = direct ?: return false
+        // Read affernetTrialFinished before baselineIoFailures (opposite of scheduleDirectStart's
+        // write order) so any baseline snapshotted when stopping Affernet is visible here.
+        val trialFinished = affernetTrialFinished
+        if (d.framesReceived == 0L && !trialFinished) return false
+        val failures = d.consecutiveIoFailures
+        if (failures < baselineIoFailures) baselineIoFailures = failures
+        return (failures - baselineIoFailures) >= USB_CONTENTION_THRESHOLD
+    }
+
+    /**
+     * Stands down [direct] for the rest of this session so it stops fighting an active
+     * AfferFree/Grupetto USB owner that OpenRide lacks permission to bind.
+     */
+    private fun yieldDirect() {
+        if (!directYielded.compareAndSet(false, true)) return
+        activePath = null
+        _providerPermissionBlocked.value = true
+        _connectionState.value = ConnectionState.Unavailable
+        directStartJob?.cancel()
+        directStartJob = null
+        adoptJobs.forEach { it.cancel() }
+        adoptJobs.clear()
+        direct?.stop()
+        Log.w(
+            TAG,
+            "yielding direct board reader after repeated I/O errors while an AfferFree provider " +
+                "denied bind permission (${afferFree?.bindFailure}); install the OpenRide APK " +
+                "again over the existing app so Android grants the permission",
+        )
     }
 
     /** Unbinds all interfaces and stops all polling and observation. Safe before [start]. */
@@ -272,8 +351,12 @@ class AffernetBikeDataSource(
         silenceJob = null
         (affernetPaths + afferFreePath + directPath).forEach { (_, source) -> source.stop() }
         tookOver = false
+        directYielded.set(false)
+        affernetTrialFinished = false
+        baselineIoFailures = 0
         activePath = null
         _connectionState.value = ConnectionState.Unavailable
+        _providerPermissionBlocked.value = false
     }
 
     /**
@@ -282,9 +365,13 @@ class AffernetBikeDataSource(
      * [BoundBikeDataSource.bindFailure] is never Connected, so it can't win; it is only logged.
      */
     private suspend fun race() {
-        while (activePath == null) {
+        while (activePath == null && !directYielded.get()) {
             noteFailures()
             if (!tookOver && direct != null && affernetRefused()) takeOver()
+            if (shouldYieldDirect()) {
+                yieldDirect()
+                return
+            }
             val winner = candidates.firstOrNull { (_, source) ->
                 source.connectionState.value == ConnectionState.Connected
             }
@@ -338,6 +425,19 @@ class AffernetBikeDataSource(
         adoptJobs += scope.launch { winner.metrics.collect { _metrics.value = it } }
         // The winner's own state, but a board gone quiet behind a live binding reads Disconnected.
         adoptJobs += scope.watchFrames(winner.connectionState, { winner.framesReceived }, _connectionState)
+        // Poll consecutiveIoFailures after direct is adopted (a USB fight often sneaks in one frame
+        // first, exits race(), and then fails repeatedly while connectionState stays Unavailable).
+        if (path == PATH_DIRECT && afferFree?.accessDenied == true) {
+            adoptJobs += scope.launch {
+                while (isActive) {
+                    if (shouldYieldDirect()) {
+                        yieldDirect()
+                        return@launch
+                    }
+                    delay(RACE_POLL_MS)
+                }
+            }
+        }
         // A winner whose binding stays down for the offline window: reopen the race (#63).
         adoptJobs += scope.launch {
             winner.connectionState.collectLatest { state ->
@@ -360,6 +460,7 @@ class AffernetBikeDataSource(
         path: String,
         losers: List<Pair<String, BoundBikeDataSource>>,
     ) {
+        if (directYielded.get()) return
         // First: stops the old winner's collectors (this call runs inside one of them; it is not
         // suspending, so it finishes), and a new adoption can't be cancelled by mistake.
         adoptJobs.forEach { it.cancel() }
@@ -374,6 +475,7 @@ class AffernetBikeDataSource(
             // Avoid 2-way/3-way USB contention: release the direct USB reader first, re-probe
             // installed AfferFree providers (standalone or Grupetto) cleanly from highest priority
             // during AFFERFREE_HEAD_START_MS, and only fall back to direct USB if none answers.
+            baselineIoFailures = 0
             direct?.stop()
             afferFree?.stop()
             afferFree?.start()
@@ -457,5 +559,11 @@ class AffernetBikeDataSource(
 
         /** No frame this long after start reads as `bike_sensor` unavailable. */
         const val SENSOR_UNAVAILABLE_AFTER_MS = 30_000L
+
+        /**
+         * Consecutive direct-reader I/O failures (without a sustained healthy session) before
+         * yielding when an installed AfferFree/Grupetto provider denied bind permission.
+         */
+        const val USB_CONTENTION_THRESHOLD = 3
     }
 }

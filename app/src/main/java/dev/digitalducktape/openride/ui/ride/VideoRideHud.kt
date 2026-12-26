@@ -1,9 +1,16 @@
 package dev.digitalducktape.openride.ui.ride
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -29,7 +37,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,7 +79,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 /**
- * Display state for the permanent Heart Rate slot in [VideoMetricsDock].
+ * Display state for the permanent Heart Rate slot in [RideMetricsDock].
  *
  * Keeping the slot fixed avoids horizontal layout jumps if an Apple Watch / DirCon bridge or
  * BLE strap connects mid-ride.
@@ -86,7 +98,7 @@ sealed interface VideoHrDisplay {
     data object Lost : VideoHrDisplay
 }
 
-/** Centered non-blocking ride status notice rendered inside the dock (never over YouTube). */
+/** Centered non-blocking ride status notice rendered inside [RideMetricsDock] (or the video hidden-HUD footer strip). */
 data class VideoDockNotice(
     val status: String,
     val instruction: String? = null,
@@ -101,13 +113,35 @@ object VideoHudLabels {
     /** True once the clock crosses 1 hour (`H:MM:SS`) so the pillarbox timer scales to fit. */
     fun isLongElapsed(elapsedSec: Int): Boolean = elapsedSec >= 3_600
 
+    /** The player reports its position every 2 s while it plays; twice that is a video standing still. */
+    private const val MAX_POSITION_AGE_SEC = 4
+
+    /**
+     * Remaining seconds in the class video, anchored at the player's last reported position so
+     * manual timeline scrubs stay accurate between periodic position updates from the player.
+     * Without an update for [MAX_POSITION_AGE_SEC] the video isn't playing (the rider is in another
+     * app, or it's buffering), so the countdown waits for it while the ride's clock goes on.
+     * Returns `null` for live streams or before the player reports a positive duration.
+     */
+    fun remainingSec(
+        durationSec: Int?,
+        anchorVideoSec: Int,
+        anchorElapsedSec: Int,
+        currentElapsedSec: Int,
+    ): Int? {
+        if (durationSec == null || durationSec <= 0) return null
+        val estimatedPos = (anchorVideoSec + (currentElapsedSec - anchorElapsedSec).coerceIn(0, MAX_POSITION_AGE_SEC))
+            .coerceIn(0, durationSec)
+        return (durationSec - estimatedPos).coerceAtLeast(0)
+    }
+
     fun goalLabel(goal: RideGoal): String? = when (goal) {
         is RideGoal.Duration -> "GOAL ${TimeFormat.elapsed(goal.targetSec)}"
         is RideGoal.Output -> "GOAL %.0f KJ".format(goal.targetKj)
         RideGoal.None -> null
     }
 
-    /** Ride-state notice shown in the dock (or hidden-HUD footer strip), clear of YouTube. */
+    /** Ride-state notice shown in [RideMetricsDock] (or the video hidden-HUD footer strip). */
     fun dockNotice(uiState: InRideUiState): VideoDockNotice? = when {
         !uiState.sensorsAvailable -> VideoDockNotice("BIKE SENSORS OFFLINE", "Check bike connection")
         uiState.autoPaused -> VideoDockNotice("AUTO-PAUSED", "Pedal to resume")
@@ -156,14 +190,25 @@ private val VideoElapsedLabelStyle = TextStyle(
     fontWeight = FontWeight.SemiBold,
     letterSpacing = 1.4.sp,
 )
+private val VideoRemainingLabelStyle = TextStyle(
+    fontSize = 14.sp,
+    lineHeight = 18.sp,
+    fontWeight = FontWeight.SemiBold,
+    letterSpacing = 0.8.sp,
+)
 private val VideoMetricValueStyle = TextStyle(
     fontSize = 48.sp,
     lineHeight = 52.sp,
     fontWeight = FontWeight.Bold,
     fontFeatureSettings = "tnum",
 )
-/** A dock number with a gauge under it. */
-private val VideoMetricValueWithGaugeStyle = VideoMetricValueStyle.copy(fontSize = 44.sp, lineHeight = 48.sp)
+/** A dock number in a narrow cell, or with a gauge under it. */
+private val VideoMetricValueCompactStyle = TextStyle(
+    fontSize = 44.sp,
+    lineHeight = 48.sp,
+    fontWeight = FontWeight.Bold,
+    fontFeatureSettings = "tnum",
+)
 private val VideoHeaderStyle = TextStyle(
     fontSize = 14.sp,
     lineHeight = 18.sp,
@@ -210,49 +255,183 @@ private val VideoStatusInlineStyle = TextStyle(
 
 private val DockHeight = 96.dp
 private val PillarboxWidth = 128.dp
+internal val FullscreenRailWidth = 64.dp
 private val RightControlWidth = 104.dp
 
 /**
- * Elapsed clock tucked cleanly inside the left 128 dp pillarbox beside the 16:9 class video,
- * keeping the instructor's head and upper frame completely clear.
+ * Elapsed and optional Remaining clocks tucked cleanly inside the left 128 dp pillarbox beside
+ * the 16:9 class video, keeping the instructor's head and upper frame completely clear.
+ *
+ * When [onToggleCollapsed] is supplied, tapping anywhere on the timer stack collapses the clocks
+ * (and goal) smoothly into a compact top `TIME` shade pill so riders can avoid clock-watching
+ * during hard efforts while keeping any manual `PAUSED` indicator visible beneath the shade.
  */
 @Composable
 fun VideoElapsedPanel(
     uiState: InRideUiState,
     modifier: Modifier = Modifier,
+    remainingSec: Int? = null,
+    collapsed: Boolean = false,
+    onToggleCollapsed: (() -> Unit)? = null,
 ) {
-    val longClock = VideoHudLabels.isLongElapsed(uiState.elapsedSec)
+    val longElapsed = VideoHudLabels.isLongElapsed(uiState.elapsedSec)
     val goal = VideoHudLabels.goalLabel(uiState.goal)
     val manuallyPaused = uiState.isPaused && !uiState.autoPaused
 
     Column(
         modifier = modifier
             .width(PillarboxWidth)
-            .padding(horizontal = OrSpacing.xs, vertical = 14.dp),
+            .padding(horizontal = OrSpacing.xs, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(
-            text = if (manuallyPaused) "PAUSED" else "ELAPSED",
-            style = VideoElapsedLabelStyle,
-            color = if (manuallyPaused) OrColors.Warning else OrColors.OnSurfaceMuted,
-            maxLines = 1,
-        )
-        Text(
-            text = VideoHudLabels.elapsed(uiState.elapsedSec),
-            style = if (longClock) VideoTimerLongStyle else VideoTimerStyle,
-            color = OrColors.OnBackground,
-            maxLines = 1,
-        )
-        if (goal != null) {
-            Text(
-                text = goal,
-                style = VideoFlankLabelStyle,
-                color = OrColors.OnSurfaceMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
-            )
+        AnimatedContent(
+            targetState = collapsed,
+            transitionSpec = {
+                (fadeIn(animationSpec = tween(durationMillis = 160)) + expandVertically(
+                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top,
+                )) togetherWith (fadeOut(animationSpec = tween(durationMillis = 120)) + shrinkVertically(
+                    animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Top,
+                ))
+            },
+            contentAlignment = Alignment.TopCenter,
+            label = "videoTimerShade",
+        ) { isCollapsed ->
+            if (isCollapsed) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(
+                        onClick = { onToggleCollapsed?.invoke() },
+                        shape = OrShapes.Small,
+                        color = OrColors.SurfaceRaised,
+                        border = BorderStroke(1.dp, OrColors.Outline),
+                        modifier = Modifier
+                            .width(RightControlWidth)
+                            .height(OrSize.Button)
+                            .semantics { contentDescription = "Show ride timers" },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                        ) {
+                            Text(
+                                text = "TIME",
+                                style = VideoRemainingLabelStyle,
+                                color = OrColors.OnSurfaceMuted,
+                                maxLines = 1,
+                            )
+                            Icon(
+                                imageVector = OrIcons.Expand,
+                                contentDescription = null,
+                                tint = OrColors.OnSurfaceMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    if (manuallyPaused) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "PAUSED",
+                            style = VideoRemainingLabelStyle,
+                            color = OrColors.Warning,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                val collapseModifier = if (onToggleCollapsed != null) {
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(OrShapes.Small)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = "Hide ride timers",
+                            onClick = onToggleCollapsed,
+                        )
+                        .padding(vertical = 4.dp)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                }
+                Column(
+                    modifier = collapseModifier,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+                    ) {
+                        Text(
+                            text = if (manuallyPaused) "PAUSED" else "ELAPSED",
+                            style = VideoElapsedLabelStyle,
+                            color = if (manuallyPaused) OrColors.Warning else OrColors.OnSurfaceMuted,
+                            maxLines = 1,
+                        )
+                        if (onToggleCollapsed != null) {
+                            Icon(
+                                imageVector = OrIcons.Collapse,
+                                contentDescription = null,
+                                tint = OrColors.OnSurfaceMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .height(44.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = VideoHudLabels.elapsed(uiState.elapsedSec),
+                            style = if (longElapsed) VideoTimerLongStyle else VideoTimerStyle,
+                            color = OrColors.OnBackground,
+                            maxLines = 1,
+                        )
+                    }
+                    if (remainingSec != null) {
+                        val longRemaining = VideoHudLabels.isLongElapsed(remainingSec)
+                        Spacer(Modifier.height(20.dp))
+                        Text(
+                            text = "REMAINING",
+                            style = VideoRemainingLabelStyle,
+                            color = OrColors.OnSurfaceMuted,
+                            maxLines = 1,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .height(44.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = VideoHudLabels.elapsed(remainingSec),
+                                style = if (longRemaining) VideoTimerLongStyle else VideoTimerStyle,
+                                color = OrColors.Info,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (goal != null) {
+                        Spacer(Modifier.height(16.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(96.dp)
+                                .height(1.dp)
+                                .background(OrColors.Divider),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = goal,
+                            style = VideoFlankLabelStyle,
+                            color = OrColors.OnSurfaceMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -405,26 +584,7 @@ fun VideoRideControls(
             )
         }
 
-        // End ride is the least-used, highest-consequence action: subtle outline rather than
-        // screaming neon fill, spaced 16 dp away from Pause to prevent accidental mid-ride taps.
-        Surface(
-            onClick = onEndRide,
-            shape = OrShapes.Small,
-            color = Color.Transparent,
-            border = BorderStroke(1.dp, OrColors.Outline),
-            modifier = Modifier
-                .width(RightControlWidth)
-                .height(OrSize.Button),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Text(
-                    text = "End",
-                    style = OrType.Button,
-                    color = OrColors.OnBackground,
-                    maxLines = 1,
-                )
-            }
-        }
+        RideEndButton(onClick = onEndRide)
 
         HudIconButton(
             icon = OrIcons.Fullscreen,
@@ -437,7 +597,7 @@ fun VideoRideControls(
                 .height(OrSize.Button),
         )
 
-        val musicActive = classMuted && musicOpen
+        val musicActive = musicOpen
         Surface(
             onClick = onToggleMusic,
             shape = OrShapes.Small,
@@ -471,23 +631,155 @@ fun VideoRideControls(
     }
 }
 
-/** Single 48×48 right-edge button tucked below YouTube's top-right CC/Share row in fullscreen. */
+/**
+ * Shared top-right Pause/Resume + End stack for [InRideScreen] (Just Ride), matching
+ * [VideoRideControls]'s 104 dp right-edge muscle memory (Pause on top, subtle outlined End
+ * 16 dp below) without pulling in video-only Mute / Hide HUD / Music controls or a black rail.
+ */
 @Composable
-fun RestoreHudButton(
+internal fun RidePauseEndControls(
+    isPaused: Boolean,
+    onPauseResume: () -> Unit,
+    onEndRide: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val containerColor = if (isPaused) OrColors.Accent else OrColors.SurfaceRaised
+    val contentColor = if (isPaused) OrColors.OnAccent else OrColors.OnBackground
+    Column(
+        modifier = modifier.width(IntrinsicSize.Max),
+        verticalArrangement = Arrangement.spacedBy(OrSpacing.md),
+        horizontalAlignment = Alignment.End,
+    ) {
+        Surface(
+            onClick = onPauseResume,
+            shape = OrShapes.Small,
+            color = containerColor,
+            border = if (isPaused) null else BorderStroke(1.dp, OrColors.Outline),
+            modifier = Modifier
+                .widthIn(min = RightControlWidth)
+                .fillMaxWidth()
+                .height(OrSize.Button),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = OrSpacing.sm + OrSpacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(OrSpacing.xs + 2.dp, Alignment.CenterHorizontally),
+            ) {
+                Icon(
+                    imageVector = if (isPaused) OrIcons.Play else OrIcons.Pause,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = if (isPaused) "Resume" else "Pause",
+                    style = VideoFlankValueStyle,
+                    color = contentColor,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        RideEndButton(
+            onClick = onEndRide,
+            modifier = Modifier
+                .widthIn(min = RightControlWidth)
+                .fillMaxWidth(),
+        )
+    }
+}
+
+/**
+ * Shared outlined End button used by both [VideoRideControls] and [RidePauseEndControls].
+ * End ride is the least-used, highest-consequence action: subtle outline rather than screaming
+ * accent fill, spaced 16 dp below Pause to prevent accidental mid-ride taps.
+ */
+@Composable
+private fun RideEndButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    HudIconButton(
-        icon = OrIcons.FullscreenExit,
-        contentDescription = "Show ride HUD",
-        containerColor = OrColors.SurfaceRaised,
-        contentColor = OrColors.OnBackground,
-        borderColor = OrColors.Outline,
+    Surface(
         onClick = onClick,
+        shape = OrShapes.Small,
+        color = Color.Transparent,
+        border = BorderStroke(1.dp, OrColors.Outline),
         modifier = modifier
-            .padding(top = 72.dp, end = 12.dp)
-            .size(OrSize.Button),
-    )
+            .widthIn(min = RightControlWidth)
+            .height(OrSize.Button),
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = OrSpacing.sm),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "End",
+                style = OrType.Button,
+                color = OrColors.OnBackground,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/**
+ * Fixed 64 dp solid-black right rail shown in fullscreen (HUD hidden) mode, balanced by an
+ * equal 64 dp pure-black left rail so the 16:9 YouTube player stays dead-center with 0% overlap
+ * and never shifts or resizes when music controls fade in.
+ *
+ * At rest: Restore HUD button + optional Music toggle (only when class audio is muted and a
+ * media session is active). Defaults open when music is active; tapping Music toggles
+ * [expandedMusicContent] (album cover art + vertical Prev / Play-Pause / Next transport buttons)
+ * directly inside the same 64 dp rail.
+ */
+@Composable
+fun FullscreenControlRail(
+    showMusicToggle: Boolean,
+    musicExpanded: Boolean,
+    onRestoreHud: () -> Unit,
+    onToggleMusic: () -> Unit,
+    modifier: Modifier = Modifier,
+    expandedMusicContent: @Composable () -> Unit = {},
+) {
+    val showExpanded = showMusicToggle && musicExpanded
+
+    Column(
+        modifier = modifier
+            .width(FullscreenRailWidth)
+            .fillMaxHeight()
+            .background(Color.Black)
+            .padding(top = 16.dp, bottom = OrSpacing.md),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(OrSpacing.sm + OrSpacing.xs),
+    ) {
+        HudIconButton(
+            icon = OrIcons.FullscreenExit,
+            contentDescription = "Show ride HUD",
+            containerColor = OrColors.SurfaceRaised,
+            contentColor = OrColors.OnBackground,
+            borderColor = OrColors.Outline,
+            onClick = onRestoreHud,
+            modifier = Modifier.size(OrSize.Button),
+        )
+        if (showMusicToggle) {
+            HudIconButton(
+                icon = OrIcons.MusicNote,
+                contentDescription = if (showExpanded) "Hide music player" else "Show music player",
+                containerColor = if (showExpanded) OrColors.Info.copy(alpha = 0.2f) else OrColors.SurfaceRaised,
+                contentColor = if (showExpanded) OrColors.Info else OrColors.OnBackground,
+                borderColor = if (showExpanded) OrColors.Info else OrColors.Outline,
+                onClick = onToggleMusic,
+                modifier = Modifier.size(OrSize.Button),
+            )
+        }
+        AnimatedVisibility(
+            visible = showExpanded,
+            enter = fadeIn(animationSpec = tween(durationMillis = 150)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 150)),
+        ) {
+            expandedMusicContent()
+        }
+    }
 }
 
 @Composable
@@ -524,20 +816,46 @@ private fun HudIconButton(
 }
 
 /**
- * Solid 96 dp bottom telemetry dock for [VideoRideScreen].
+ * Solid bottom telemetry dock (at least 96 dp tall, tuned for the 1280x720 dp Bike+ landscape
+ * viewport) shared by [InRideScreen] (Just Ride) and [VideoRideScreen].
  *
- * Sits cleanly beneath the 16:9 class video (0% video obstruction) and consolidates all four
- * primary readings (Cadence, Output, Resistance, Heart Rate) plus Speed / Distance / Total Output
- * into a single 96 dp tier.
+ * Consolidates Cadence, Output (with optional 7-zone FTP gauge), a rolling 2.5-minute
+ * [EffortGraphDockCell], Resistance, optional Heart Rate, and Speed / Distance / Total Output
+ * into a single tier with inline auto-pause / sensors-offline notices. Tapping any primary
+ * metric cell focuses that metric on the graph; tapping the graph cycles through the available
+ * metrics. [selectedGraphMetric] is optional for callers (such as snapshot tests) that pin a
+ * specific metric externally; otherwise the dock manages selection internally.
  */
 @Composable
-fun VideoMetricsDock(
+fun RideMetricsDock(
     uiState: InRideUiState,
     modifier: Modifier = Modifier,
+    selectedGraphMetric: EffortGraphMetric? = null,
+    onSelectGraphMetric: ((EffortGraphMetric) -> Unit)? = null,
 ) {
     val live = uiState.sensorsAvailable
     val dash = VideoHudLabels.DASH
     val dividerColor = OrColors.Outline
+    val showHr = VideoHudLabels.showHeartRate(uiState)
+    val dockNotice = VideoHudLabels.dockNotice(uiState)
+
+    var localMetric by rememberSaveable { mutableStateOf(EffortGraphMetric.OUTPUT) }
+    val rawMetric = selectedGraphMetric ?: localMetric
+    val activeMetric = if (rawMetric == EffortGraphMetric.HEART_RATE && !showHr) {
+        EffortGraphMetric.OUTPUT
+    } else {
+        rawMetric
+    }
+    val selectMetric: (EffortGraphMetric) -> Unit = { metric ->
+        localMetric = metric
+        onSelectGraphMetric?.invoke(metric)
+    }
+    val cycleMetric: () -> Unit = {
+        selectMetric(activeMetric.next(includeHeartRate = showHr))
+    }
+
+    val riderAccent = OrColors.Accent
+    val outputIndicatorColor = uiState.currentZone?.let { zoneColor(it) } ?: riderAccent
 
     Row(
         modifier = modifier
@@ -545,7 +863,7 @@ fun VideoMetricsDock(
             .heightIn(min = DockHeight)
             .background(OrColors.Surface)
             .drawBehind {
-                // 1 dp top border drawn inside bounds so it consumes zero extra layout height.
+                // 1 dp top border centered at y = 0.5 dp so the stroke stays strictly inside bounds.
                 drawLine(
                     color = dividerColor,
                     start = Offset(0f, 0.5.dp.toPx()),
@@ -553,21 +871,18 @@ fun VideoMetricsDock(
                     strokeWidth = 1.dp.toPx(),
                 )
             }
-            .padding(horizontal = OrSpacing.md),
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val showHr = VideoHudLabels.showHeartRate(uiState)
-        val dockNotice = VideoHudLabels.dockNotice(uiState)
-        // Horizontal weights match the 1280 dp Bike+ budget: 5 cells when HR is configured/live,
-        // or 4 wider cells when no HR monitor is paired (matching RideMetricsBar PRD P1-4).
-        // During auto-pause, Cadence and Output (both 0) merge into the centered status notice
-        // while live Resistance, HR, and Trip stay fixed in place. When sensors go offline,
-        // Cadence, Output, and Resistance merge together.
+        // Horizontal weights match the 1256 dp usable Bike+ budget (1280 dp - 24 dp padding):
+        // 6 cells with HR (216 | 244 | 196 | 186 | 162 | 252) or 5 wider cells without HR
+        // (244 | 276 | 256 | 212 | 268). During auto-pause, Cadence + Output merge into the
+        // centered notice while the effort graph, Resistance, HR, and Trip stay fixed in place.
         Crossfade(
             targetState = dockNotice,
             animationSpec = tween(150),
             label = "dockNotice",
-            modifier = Modifier.weight(if (showHr) 768f else 900f),
+            modifier = Modifier.weight(if (showHr) 842f else 988f),
         ) { notice ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -588,55 +903,103 @@ fun VideoMetricsDock(
                     notice != null -> {
                         Box(
                             modifier = Modifier
-                                .weight(if (showHr) 528f else 620f)
+                                .weight(if (showHr) 460f else 520f)
                                 .heightIn(min = DockHeight)
                                 .dockCellDivider(enabled = true),
                             contentAlignment = Alignment.Center,
                         ) {
                             VideoStatusNotice(notice = notice)
                         }
+                        EffortGraphDockCell(
+                            metric = activeMetric,
+                            samples = uiState.recentSamples,
+                            currentZone = uiState.currentZone,
+                            ftp = uiState.ftp,
+                            showRightDivider = true,
+                            onClick = cycleMetric,
+                            heartRateZone = uiState.currentHrZone,
+                            modifier = Modifier.weight(if (showHr) 196f else 256f),
+                        )
                         PrimaryDockCell(
                             header = "RESISTANCE · %",
                             value = "${uiState.metrics.resistancePercent}",
-                            valueMinWidth = 82.dp,
+                            valueMinWidth = if (showHr) 72.dp else 82.dp,
                             avg = "${uiState.aggregates.avgResistance}",
                             avgTrend = VideoHudLabels.trend(true, uiState.metrics.resistancePercent, uiState.aggregates.avgResistance),
                             best = null,
                             showRightDivider = true,
-                            modifier = Modifier.weight(if (showHr) 240f else 280f),
+                            compact = showHr,
+                            selectedIndicatorColor = if (activeMetric == EffortGraphMetric.RESISTANCE) OrColors.Warning else null,
+                            onClick = { selectMetric(EffortGraphMetric.RESISTANCE) },
+                            modifier = Modifier.weight(if (showHr) 186f else 212f),
                         )
                     }
                     else -> {
                         PrimaryDockCell(
                             header = "CADENCE · RPM",
                             value = if (live) "${uiState.metrics.cadenceRpm}" else dash,
-                            valueMinWidth = 82.dp,
+                            valueMinWidth = if (showHr) 72.dp else 82.dp,
                             avg = "${uiState.aggregates.avgCadence}",
                             avgTrend = VideoHudLabels.trend(live, uiState.metrics.cadenceRpm, uiState.aggregates.avgCadence),
                             best = "${uiState.aggregates.maxCadence}",
                             showRightDivider = true,
-                            modifier = Modifier.weight(if (showHr) 248f else 290f),
+                            compact = showHr,
+                            selectedIndicatorColor = if (activeMetric == EffortGraphMetric.CADENCE) OrColors.Success else null,
+                            onClick = { selectMetric(EffortGraphMetric.CADENCE) },
+                            modifier = Modifier.weight(if (showHr) 216f else 244f),
                         )
                         PrimaryDockCell(
                             header = "OUTPUT · WATTS",
                             value = if (live) "${uiState.metrics.powerWatts}" else dash,
-                            valueMinWidth = 108.dp,
+                            valueMinWidth = if (showHr) 96.dp else 108.dp,
                             valueColor = uiState.currentZone?.let { zoneColor(it) } ?: OrColors.OnBackground,
                             avg = "${uiState.aggregates.avgPower}",
                             avgTrend = VideoHudLabels.trend(live, uiState.metrics.powerWatts, uiState.aggregates.avgPower),
                             best = "${uiState.aggregates.maxPower}",
                             showRightDivider = true,
-                            modifier = Modifier.weight(if (showHr) 280f else 330f),
+                            compact = showHr,
+                            selectedIndicatorColor = if (activeMetric == EffortGraphMetric.OUTPUT) outputIndicatorColor else null,
+                            onClick = { selectMetric(EffortGraphMetric.OUTPUT) },
+                            footer = if (uiState.ftp != null && uiState.ftp > 0) {
+                                {
+                                    PowerZoneGauge(
+                                        zone = if (live) uiState.currentZone else null,
+                                        powerWatts = if (live) uiState.metrics.powerWatts else null,
+                                        ftpWatts = uiState.ftp,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp),
+                                        segmentHeight = 6.dp,
+                                        gap = 3.dp,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier.weight(if (showHr) 244f else 276f),
+                        )
+                        EffortGraphDockCell(
+                            metric = activeMetric,
+                            samples = uiState.recentSamples,
+                            currentZone = uiState.currentZone,
+                            ftp = uiState.ftp,
+                            showRightDivider = true,
+                            onClick = cycleMetric,
+                            heartRateZone = uiState.currentHrZone,
+                            modifier = Modifier.weight(if (showHr) 196f else 256f),
                         )
                         PrimaryDockCell(
                             header = "RESISTANCE · %",
                             value = if (live) "${uiState.metrics.resistancePercent}" else dash,
-                            valueMinWidth = 82.dp,
+                            valueMinWidth = if (showHr) 72.dp else 82.dp,
                             avg = "${uiState.aggregates.avgResistance}",
                             avgTrend = VideoHudLabels.trend(live, uiState.metrics.resistancePercent, uiState.aggregates.avgResistance),
                             best = null,
                             showRightDivider = true,
-                            modifier = Modifier.weight(if (showHr) 240f else 280f),
+                            compact = showHr,
+                            selectedIndicatorColor = if (activeMetric == EffortGraphMetric.RESISTANCE) OrColors.Warning else null,
+                            onClick = { selectMetric(EffortGraphMetric.RESISTANCE) },
+                            modifier = Modifier.weight(if (showHr) 186f else 212f),
                         )
                     }
                 }
@@ -648,12 +1011,20 @@ fun VideoMetricsDock(
                 showRightDivider = true,
                 zone = uiState.currentHrZone,
                 maxHeartRateBpm = uiState.maxHeartRateBpm.takeIf { uiState.hasHeartRateZones },
-                modifier = Modifier.weight(200f),
+                compact = true,
+                selectedIndicatorColor = if (activeMetric == EffortGraphMetric.HEART_RATE) {
+                    uiState.currentHrZone?.let { hrZoneColor(it) } ?: LiveHeartColor
+                } else {
+                    null
+                },
+                onClick = { selectMetric(EffortGraphMetric.HEART_RATE) },
+                modifier = Modifier.weight(162f),
             )
         }
         TripDockCell(
             uiState = uiState,
-            modifier = Modifier.weight(if (showHr) 280f else 348f),
+            compact = showHr,
+            modifier = Modifier.weight(if (showHr) 252f else 268f),
         )
     }
 }
@@ -669,28 +1040,44 @@ private fun PrimaryDockCell(
     showRightDivider: Boolean,
     modifier: Modifier = Modifier,
     valueColor: Color = OrColors.OnBackground,
+    compact: Boolean = false,
+    selectedIndicatorColor: Color? = null,
+    onClick: (() -> Unit)? = null,
+    footer: (@Composable () -> Unit)? = null,
 ) {
+    val clickMod = if (onClick != null) {
+        Modifier.clickable(role = Role.Button, onClick = onClick)
+    } else {
+        Modifier
+    }
     Column(
         modifier = modifier
+            .heightIn(min = DockHeight)
             .dockCellDivider(showRightDivider)
-            .padding(horizontal = 12.dp, vertical = OrSpacing.sm),
+            .dockSelectionBar(selectedIndicatorColor)
+            .then(clickMod)
+            .padding(
+                horizontal = if (compact) 8.dp else 12.dp,
+                // The gauge's room comes out of the padding and the number, so the dock stays 96 dp.
+                vertical = if (footer != null) 5.dp else OrSpacing.sm,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(OrSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(if (footer != null) 2.dp else OrSpacing.xs, Alignment.CenterVertically),
     ) {
         Text(
             text = header,
             style = VideoHeaderStyle,
-            color = OrColors.OnSurfaceMuted,
+            color = if (selectedIndicatorColor != null) OrColors.OnBackground else OrColors.OnSurfaceMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(OrSpacing.md),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else OrSpacing.md),
         ) {
             Text(
                 text = value,
-                style = VideoMetricValueStyle,
+                style = if (compact || footer != null) VideoMetricValueCompactStyle else VideoMetricValueStyle,
                 color = valueColor,
                 textAlign = TextAlign.End,
                 maxLines = 1,
@@ -707,6 +1094,7 @@ private fun PrimaryDockCell(
                 }
             }
         }
+        footer?.invoke()
     }
 }
 
@@ -749,7 +1137,7 @@ private fun AvgBestLine(
 }
 
 /** Bright coral-red heart icon (6.3:1 on Surface #181C22, WCAG AA compliant and distinct from Danger). */
-private val LiveHeartColor = Color(0xFFFF5A6E)
+internal val LiveHeartColor = Color(0xFFFF5A6E)
 
 /**
  * The dock's heart rate. With a [maxHeartRateBpm] it also shows the live [zone]: the heart and the
@@ -763,6 +1151,9 @@ private fun HeartRateDockCell(
     modifier: Modifier = Modifier,
     zone: HeartRateZone? = null,
     maxHeartRateBpm: Int? = null,
+    compact: Boolean = false,
+    selectedIndicatorColor: Color? = null,
+    onClick: (() -> Unit)? = null,
 ) {
     val showZones = maxHeartRateBpm != null
     val heartIcon = when (display) {
@@ -809,13 +1200,22 @@ private fun HeartRateDockCell(
         else -> OrColors.OnSurfaceMuted
     }
 
+    val clickMod = if (onClick != null) {
+        Modifier.clickable(role = Role.Button, onClick = onClick)
+    } else {
+        Modifier
+    }
+
     Column(
         modifier = modifier
+            .heightIn(min = DockHeight)
             .dockCellDivider(showRightDivider)
+            .dockSelectionBar(selectedIndicatorColor)
+            .then(clickMod)
             // The gauge's room comes out of the padding and the number, so the dock stays 96 dp.
-            .padding(horizontal = 12.dp, vertical = if (showZones) 5.dp else OrSpacing.sm),
+            .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (showZones) 5.dp else OrSpacing.sm),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (showZones) 2.dp else OrSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(if (showZones) 2.dp else OrSpacing.xs, Alignment.CenterVertically),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -836,7 +1236,7 @@ private fun HeartRateDockCell(
             Text(
                 text = "HR · BPM",
                 style = VideoHeaderStyle,
-                color = OrColors.OnSurfaceMuted,
+                color = if (selectedIndicatorColor != null) OrColors.OnBackground else OrColors.OnSurfaceMuted,
                 maxLines = 1,
             )
             if (showZones) {
@@ -857,7 +1257,7 @@ private fun HeartRateDockCell(
                 text = mainText,
                 style = when {
                     display == VideoHrDisplay.Off -> VideoMetricValueStyle.copy(fontSize = 32.sp, fontWeight = FontWeight.Medium)
-                    showZones -> VideoMetricValueWithGaugeStyle
+                    compact || showZones -> VideoMetricValueCompactStyle
                     else -> VideoMetricValueStyle
                 },
                 color = mainColor,
@@ -888,6 +1288,7 @@ private fun HeartRateDockCell(
 private fun TripDockCell(
     uiState: InRideUiState,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val live = uiState.sensorsAvailable
     val dash = VideoHudLabels.DASH
@@ -897,7 +1298,7 @@ private fun TripDockCell(
 
     Box(
         modifier = modifier
-            .padding(horizontal = 12.dp, vertical = OrSpacing.sm),
+            .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = OrSpacing.sm),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -949,7 +1350,7 @@ private fun TripRow(
     }
 }
 
-private fun Modifier.dockCellDivider(enabled: Boolean): Modifier =
+internal fun Modifier.dockCellDivider(enabled: Boolean): Modifier =
     if (!enabled) {
         this
     } else {
@@ -960,6 +1361,22 @@ private fun Modifier.dockCellDivider(enabled: Boolean): Modifier =
                 start = Offset(size.width - 0.5.dp.toPx(), inset),
                 end = Offset(size.width - 0.5.dp.toPx(), size.height - inset),
                 strokeWidth = 1.dp.toPx(),
+            )
+        }
+    }
+
+private fun Modifier.dockSelectionBar(color: Color?): Modifier =
+    if (color == null) {
+        this
+    } else {
+        drawBehind {
+            val inset = 14.dp.toPx()
+            val barHeight = 3.dp.toPx()
+            drawLine(
+                color = color,
+                start = Offset(inset, size.height - barHeight / 2f),
+                end = Offset(size.width - inset, size.height - barHeight / 2f),
+                strokeWidth = barHeight,
             )
         }
     }

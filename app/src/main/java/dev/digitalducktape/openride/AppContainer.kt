@@ -63,6 +63,7 @@ import dev.digitalducktape.openride.core.heartrate.strapWanted
 import dev.digitalducktape.openride.core.profile.ActiveProfileHolder
 import dev.digitalducktape.openride.core.profile.AvatarPhotoStore
 import dev.digitalducktape.openride.core.ride.AutoPauseSettings
+import dev.digitalducktape.openride.core.ride.AndroidRideLifecycleBroadcaster
 import dev.digitalducktape.openride.core.ride.RideSessionManager
 import dev.digitalducktape.openride.core.ride.SharedPrefsAutoPauseSettings
 import dev.digitalducktape.openride.core.ride.effectiveMaxHeartRateBpm
@@ -233,6 +234,15 @@ class AppContainer(private val applicationContext: Context) {
         bikeDataSource.connectionState.offlineFor().stateIn(containerScope, SharingStarted.Eagerly, null)
     }
 
+    /**
+     * `true` when the direct USB reader yielded because an installed AfferFree/Grupetto provider
+     * holds the board and Android denied OpenRide permission to bind it.
+     */
+    val sensorProviderPermissionBlocked: StateFlow<Boolean> by lazy {
+        (bikeDataSource as? AffernetBikeDataSource)?.providerPermissionBlocked
+            ?: MutableStateFlow(false)
+    }
+
     val rideSessionManager: RideSessionManager by lazy {
         RideSessionManager(
             bikeDataSource = bikeDataSource,
@@ -248,6 +258,7 @@ class AppContainer(private val applicationContext: Context) {
                 val rideYear = Instant.ofEpochMilli(startEpochMs).atZone(ZoneId.systemDefault()).year
                 profile?.effectiveMaxHeartRateBpm(rideYear)
             },
+            onLifecycleEvent = AndroidRideLifecycleBroadcaster(applicationContext),
         )
     }
 
