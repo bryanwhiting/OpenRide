@@ -57,6 +57,8 @@ data class TimeTrialRideUiState(
     val rideOrDieMode: Boolean = false,
     /** Ride or Die's standing; `null` when the mode is off or there is no pace to judge against. */
     val rideOrDie: RideOrDieStatus? = null,
+    /** The boost on offer, and how many this trial has claimed. */
+    val boosts: BoostRun = BoostRun(),
 )
 
 /**
@@ -106,6 +108,11 @@ class TimeTrialRideViewModel(
     private val diedAtSec = MutableStateFlow<Int?>(null)
     private var recorded = false
     private var wasInDanger = false
+    private var lastBoostResult: BoostResult? = null
+
+    /** The average the trial is chasing, which a boost asks a little more than. */
+    private fun paceWatts(best: TrialResult?): Int? =
+        if (targetJoules > 0) (targetJoules / durationSec).toInt() else best?.avgWatts
     // Read by record() on the main thread and by the screen state on [compute].
     @Volatile private var paceFor: Pair<TrialResult?, LongArray?>? = null
 
@@ -163,7 +170,10 @@ class TimeTrialRideViewModel(
         if (!recorded && series.size >= start + durationSec) {
             recorded = true
             rideSessionManager.autoPauseAllowed = true
+            val boosts = BoostChallenges.run(series.subList(start, start + durationSec), durationSec, paceWatts(best.value))
             val result = TrialResult(
+                boostsClaimed = boosts.claimed,
+                boostsOffered = boosts.offered,
                 profileId = profileId,
                 durationMin = durationMin,
                 warmupMin = warmupMin,
@@ -198,6 +208,7 @@ class TimeTrialRideViewModel(
         val rod = if (rideOrDie) pace(best)?.let { RideOrDie.judge(effort, it) } else null
         val ghost = best?.toGhost()
         val target = if (targetJoules > 0) TimeTrialMath.targetStanding(effort, durationSec, targetJoules) else null
+        val boosts = if (effort.isEmpty()) BoostRun() else BoostChallenges.run(effort, durationSec, paceWatts(best))
         val coach = when (phase) {
             is TrialPhase.Effort -> TrialCoach.state(
                 effortPower = effort,
@@ -236,6 +247,13 @@ class TimeTrialRideViewModel(
                 paceWatts = target?.targetWatts ?: best?.avgWatts,
             )
         }
+        // After the coach's own flares, so a boost's result is never talked over.
+        if (phase is TrialPhase.Effort) {
+            boosts.last?.takeIf { it != lastBoostResult }?.let {
+                lastBoostResult = it
+                lastFlare = BoostLabels.flare(it, boosts.claimed, phase.doneSec)
+            }
+        }
         TimeTrialRideUiState(
             durationMin = durationMin,
             ride = ride,
@@ -253,6 +271,7 @@ class TimeTrialRideViewModel(
             effortCadence = TimeTrialMath.effortPower(cadence, start, effortSec),
             rideOrDieMode = rideOrDie,
             rideOrDie = rod,
+            boosts = boosts,
         )
     }.flowOn(compute)
 

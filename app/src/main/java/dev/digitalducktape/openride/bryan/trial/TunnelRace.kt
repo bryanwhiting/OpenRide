@@ -64,6 +64,9 @@ internal fun TunnelRace(
     phase: TrialPhase,
     clock: String,
     modifier: Modifier = Modifier,
+    /** With the coach off the shout stays quiet, unless a boost is on offer. */
+    coachOn: Boolean = true,
+    boost: BoostChallenge? = null,
 ) {
     val accent = OrColors.Accent
     val live by rememberUpdatedState(coach)
@@ -114,9 +117,15 @@ internal fun TunnelRace(
                         .background(Color.Black.copy(alpha = 0.55f))
                         .padding(horizontal = 22.dp, vertical = 8.dp),
                 ) {
-                    Text(text = coach.cue.headline, style = RaceShout.copy(fontSize = 44.sp, lineHeight = 48.sp), color = toneColor, maxLines = 1)
-                    Text(text = coach.cue.detail, style = OrType.Caption, color = OrColors.OnBackground, maxLines = 1)
-                    coach.cue.matchHint?.let { Text(text = "👻  $it", style = OrType.Caption, color = TrialPalette.Ghost, maxLines = 1) }
+                    if (boost != null) {
+                        val boostColor = if (boost.holding && !boost.onTrack) TrialPalette.Push else TrialPalette.Boost
+                        Text(text = BoostLabels.headline(boost), style = RaceShout.copy(fontSize = 44.sp, lineHeight = 48.sp), color = boostColor, maxLines = 1)
+                        Text(text = BoostLabels.detail(boost), style = OrType.Caption, color = OrColors.OnBackground, maxLines = 1)
+                    } else if (coachOn) {
+                        Text(text = coach.cue.headline, style = RaceShout.copy(fontSize = 44.sp, lineHeight = 48.sp), color = toneColor, maxLines = 1)
+                        Text(text = coach.cue.detail, style = OrType.Caption, color = OrColors.OnBackground, maxLines = 1)
+                        coach.cue.matchHint?.let { Text(text = "👻  $it", style = OrType.Caption, color = TrialPalette.Ghost, maxLines = 1) }
+                    }
                     if (abs(grade) >= 2f) {
                         HillChip(grade)
                     }

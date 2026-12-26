@@ -43,7 +43,7 @@ import dev.digitalducktape.openride.ui.designsystem.component.OrBannerTone
 import dev.digitalducktape.openride.ui.designsystem.component.OrConfirmDialog
 import dev.digitalducktape.openride.ui.designsystem.component.OrEyebrow
 import dev.digitalducktape.openride.ui.designsystem.component.OrSecondaryButton
-import dev.digitalducktape.openride.ui.ride.RideMetricsBar
+import dev.digitalducktape.openride.ui.ride.RideMetricsDock
 import dev.digitalducktape.openride.ui.ride.ShowSummaryWhenFinished
 import dev.digitalducktape.openride.ui.ride.niceCeiling
 import kotlinx.coroutines.launch
@@ -58,7 +58,7 @@ import kotlin.math.roundToInt
  * A ride against a past ride (the "ghost"). Left: the timer and where the rider stands, in
  * output and in time, plus what they are trending toward. Right: the ghost's power over its
  * whole ride with the rider's own line drawn over it as they go, beside the output both add
- * up to. The shared [RideMetricsBar]
+ * up to. The shared [RideMetricsDock]
  * runs along the bottom, as on the plain in-ride screen.
  */
 @Composable
@@ -152,7 +152,7 @@ fun GhostRideContent(
             }
         }
 
-        RideMetricsBar(uiState = ride, translucent = false)
+        RideMetricsDock(uiState = ride)
     }
 }
 

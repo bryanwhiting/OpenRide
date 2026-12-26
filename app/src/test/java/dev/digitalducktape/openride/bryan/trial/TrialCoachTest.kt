@@ -77,12 +77,12 @@ class TrialCoachTest {
         assertEquals(CueTone.FINAL, state.cue.tone)
     }
 
-    @Test fun `a ghost surge coming up is called out while ahead`() {
+    @Test fun `a ghost surge coming up tilts the road but is not shouted about`() {
         val power = List(duration) { t -> if (t in 130..170) 320 else 200 }
         val state = TrialCoach.state(List(120) { 215 }, duration, ghost(power = power), null, resistanceNow = 40, cadenceNow = 90)
         val surge = assertNotNull(state.surge).let { state.surge!! }
         assertTrue(surge.inSec in 1..TrialCoach.LOOKAHEAD_SEC)
-        assertTrue(state.cue.headline.startsWith("GHOST ATTACKS"))
+        assertTrue(state.cue.headline, !state.cue.headline.contains("GHOST"))
         assertTrue(state.gradePercent > 0f)
     }
 
@@ -125,10 +125,10 @@ class FlareDetectorTest {
         assertNull(d.next(state(0.5, 58, progress = 0.9f), duration))
     }
 
-    @Test fun `a higher boost level flares`() {
+    @Test fun `a run above the needed power does not flare, boosts have their own`() {
         val d = FlareDetector()
         d.next(state(0.5, 500, boost = 0, progress = 0.1f), duration)
-        assertEquals("BOOST ×1", d.next(state(0.5, 499, boost = 1, progress = 0.1f), duration)?.title)
+        assertNull(d.next(state(0.5, 499, boost = 1, progress = 0.1f), duration))
     }
 }
 

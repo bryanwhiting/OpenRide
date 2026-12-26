@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
+import dev.digitalducktape.openride.bryan.BryanPrefs
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -42,7 +44,7 @@ import dev.digitalducktape.openride.ui.designsystem.OrType
 import dev.digitalducktape.openride.ui.designsystem.component.OrAccentButton
 import dev.digitalducktape.openride.ui.designsystem.component.OrConfirmDialog
 import dev.digitalducktape.openride.ui.designsystem.component.OrSecondaryButton
-import dev.digitalducktape.openride.ui.ride.RideMetricsBar
+import dev.digitalducktape.openride.ui.ride.RideMetricsDock
 import dev.digitalducktape.openride.ui.ride.ShowSummaryWhenFinished
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -69,6 +71,8 @@ fun TimeTrialRideScreen(
     val uiState by viewModel.uiState.collectAsState(initial = TimeTrialRideUiState(durationMin = durationMin))
     val scope = rememberCoroutineScope()
     var showEndConfirmation by remember { mutableStateOf(false) }
+    val prefs = BryanPrefs.get(LocalContext.current)
+    val coachOn by prefs.coachOn.collectAsState()
     ShowSummaryWhenFinished(uiState.ride.sessionState, onRideEnded)
 
     TimeTrialRideContent(
@@ -77,6 +81,8 @@ fun TimeTrialRideScreen(
         onSkipWarmup = viewModel::skipWarmup,
         onEndRide = { showEndConfirmation = true },
         modifier = modifier,
+        coachOn = coachOn,
+        onToggleCoach = { prefs.setCoachOn(!coachOn) },
     )
 
     if (showEndConfirmation) {
@@ -108,6 +114,9 @@ fun TimeTrialRideContent(
     onEndRide: () -> Unit,
     modifier: Modifier = Modifier,
     initialPage: Int = 0,
+    /** The coach's cues, flares and glow; boosts and Ride or Die show either way. */
+    coachOn: Boolean = true,
+    onToggleCoach: () -> Unit = {},
 ) {
     val ride = uiState.ride
     val phase = uiState.phase
@@ -159,6 +168,9 @@ fun TimeTrialRideContent(
                         if (uiState.rideOrDieMode) {
                             RideOrDieBadge(uiState.rideOrDie, phase, Modifier.padding(start = OrSpacing.md))
                         }
+                        if (uiState.boosts.claimed > 0) {
+                            BoostBadge(uiState.boosts.claimed, Modifier.padding(start = OrSpacing.md))
+                        }
                         Spacer(Modifier.weight(1f))
                         Text(text = "SWIPE  ⟷", style = RaceEyebrow, color = OrColors.OnSurfaceMuted.copy(alpha = 0.7f))
                     }
@@ -174,6 +186,7 @@ fun TimeTrialRideContent(
                     if (phase !is TrialPhase.Effort) {
                         OrSecondaryButton(text = if (ride.isPaused) "Resume" else "Pause", onClick = onTogglePause)
                     }
+                    OrSecondaryButton(text = if (coachOn) "Coach on" else "Coach off", onClick = onToggleCoach)
                     OrAccentButton(text = "End ride", onClick = onEndRide)
                     TrialClock(phase, uiState.durationMin)
                 }
@@ -187,17 +200,24 @@ fun TimeTrialRideContent(
             ) { page ->
                 val pageModifier = Modifier.fillMaxSize().padding(top = OrSpacing.xs, bottom = OrSpacing.md)
                 when (page) {
-                    0 -> TrialDashboard(uiState, onSkipWarmup, pageModifier)
-                    else -> TunnelRace(coach = coach, phase = phase, clock = clock, modifier = pageModifier)
+                    0 -> TrialDashboard(uiState, onSkipWarmup, coachOn, pageModifier)
+                    else -> TunnelRace(
+                        coach = coach,
+                        phase = phase,
+                        clock = clock,
+                        modifier = pageModifier,
+                        coachOn = coachOn,
+                        boost = uiState.boosts.active.takeIf { phase is TrialPhase.Effort },
+                    )
                 }
             }
 
             // The tunnel is immersive: it has its own power meter, so the bar steps aside for it.
-            if (pager.currentPage == 0) RideMetricsBar(uiState = ride, translucent = false)
+            if (pager.currentPage == 0) RideMetricsDock(uiState = ride)
         }
 
-        if (phase is TrialPhase.Effort) EdgeGlow(coach.cue.tone)
-        FlareOverlay(flare = uiState.flare, effortSec = effortSec)
+        if (phase is TrialPhase.Effort && coachOn) EdgeGlow(coach.cue.tone)
+        FlareOverlay(flare = uiState.flare?.takeIf { coachOn || it.boost }, effortSec = effortSec)
         val rod = uiState.rideOrDie
         if (phase is TrialPhase.Effort && rod != null && rod.inDanger) {
             // Low on the screen, clear of the coach and the tunnel's own shout.
@@ -213,7 +233,7 @@ fun TimeTrialRideContent(
  * (with the rider's average against the pace) beside three small diagnostics charts.
  */
 @Composable
-private fun TrialDashboard(uiState: TimeTrialRideUiState, onSkipWarmup: () -> Unit, modifier: Modifier = Modifier) {
+private fun TrialDashboard(uiState: TimeTrialRideUiState, onSkipWarmup: () -> Unit, coachOn: Boolean, modifier: Modifier = Modifier) {
     val phase = uiState.phase
     val coach = uiState.coach
     val durationSec = uiState.durationMin * 60
@@ -230,7 +250,12 @@ private fun TrialDashboard(uiState: TimeTrialRideUiState, onSkipWarmup: () -> Un
                     WarmupBrief(uiState, Modifier.weight(1f).fillMaxWidth())
                 }
                 is TrialPhase.Effort -> {
-                    CoachCard(coach.cue, modifier = Modifier.fillMaxWidth())
+                    // A boost on offer takes the coach's place, and shows with the coach off too.
+                    val boost = uiState.boosts.active
+                    when {
+                        boost != null -> BoostCard(boost, uiState.boosts.claimed, Modifier.fillMaxWidth())
+                        coachOn -> CoachCard(coach.cue, modifier = Modifier.fillMaxWidth())
+                    }
                     DuelGrid(uiState, Modifier.weight(1f).fillMaxWidth())
                 }
                 TrialPhase.Done -> if (uiState.rideOrDie?.dead == true) {
@@ -436,6 +461,14 @@ private fun DonePanel(uiState: TimeTrialRideUiState, modifier: Modifier = Modifi
                 color = OrColors.OnSurfaceMuted,
                 modifier = Modifier.padding(top = OrSpacing.sm),
             )
+            if (outcome.result.boostsOffered > 0) {
+                Text(
+                    text = TrialLabels.boostsLine(outcome.result),
+                    style = OrType.Body,
+                    color = if (outcome.result.boostsClaimed > 0) TrialPalette.Boost else OrColors.OnSurfaceMuted,
+                    modifier = Modifier.padding(top = OrSpacing.sm),
+                )
+            }
             if (!outcome.saved) {
                 Text(
                     text = "Couldn't save this result to the leaderboard (storage error).",
@@ -525,6 +558,12 @@ object TrialLabels {
         val pace = "%+.1f kJ".format(target.paceDeltaKj)
         val need = if (target.neededWatts == 0) "target reached" else "need ${target.neededWatts} W"
         return "Target %.0f kJ: $pace on pace · $need".format(target.targetKj)
+    }
+
+    /** A finished attempt's boosts: "🥈 Silver medal · 4 of 5 boosts claimed". */
+    fun boostsLine(result: TrialResult): String {
+        val medal = Medal.forBoosts(result.boostsClaimed)?.let { "${it.icon} ${it.label} medal · " }.orEmpty()
+        return "$medal${result.boostsClaimed} of ${result.boostsOffered} boosts claimed"
     }
 
     fun placing(outcome: TrialOutcome): String = when {

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -142,6 +143,58 @@ internal fun CoachCard(cue: CoachCue, modifier: Modifier = Modifier, trailing: @
             trailing?.invoke()
         }
     }
+}
+
+/**
+ * A boost on offer, in the coach's place: the watts to hold, how the hold is going and a bar
+ * that fills as it runs. Green while the average is there, orange while it is short.
+ */
+@Composable
+internal fun BoostCard(boost: BoostChallenge, claimed: Int, modifier: Modifier = Modifier) {
+    val color = if (boost.holding && !boost.onTrack) TrialPalette.Push else TrialPalette.Boost
+    RacePanel(modifier = modifier, glow = color) {
+        Column {
+            Text(text = "BOOST · ${BoostLabels.tally(claimed).uppercase()}", style = RaceEyebrow, color = color.copy(alpha = 0.85f), maxLines = 1)
+            Text(
+                text = BoostLabels.headline(boost),
+                style = RaceShout,
+                color = color,
+                maxLines = 1,
+                modifier = Modifier.pulsing(1.045f, 420),
+            )
+            Text(text = BoostLabels.detail(boost), style = OrType.Body, color = OrColors.OnBackground, maxLines = 2)
+            Box(
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.White.copy(alpha = 0.12f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(if (boost.holdSec == 0) 0f else boost.heldSec.toFloat() / boost.holdSec)
+                        .fillMaxHeight()
+                        .background(color),
+                )
+            }
+        }
+    }
+}
+
+/** The boosts claimed so far, beside the page dots. */
+@Composable
+internal fun BoostBadge(claimed: Int, modifier: Modifier = Modifier) {
+    val color = TrialPalette.Boost
+    Text(
+        text = listOfNotNull(Medal.forBoosts(claimed)?.icon ?: "⚡", if (claimed == 1) "1 BOOST" else "$claimed BOOSTS").joinToString(" "),
+        style = RaceEyebrow,
+        color = color,
+        modifier = modifier
+            .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.12f), RoundedCornerShape(50))
+            .padding(horizontal = 10.dp, vertical = 3.dp),
+    )
 }
 
 /** One number in the duel grid: the rider's value big, the comparison under it. */

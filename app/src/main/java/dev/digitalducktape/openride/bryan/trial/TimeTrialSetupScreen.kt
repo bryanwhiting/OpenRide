@@ -18,7 +18,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import dev.digitalducktape.openride.bryan.BryanPrefs
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.digitalducktape.openride.ui.designsystem.OrColors
 import dev.digitalducktape.openride.ui.designsystem.OrSpacing
@@ -40,6 +42,8 @@ fun TimeTrialSetupRoute(
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val prefs = BryanPrefs.get(LocalContext.current)
+    val coachOn by prefs.coachOn.collectAsStateWithLifecycle()
     TimeTrialSetupScreen(
         uiState = uiState,
         onPickDuration = viewModel::pickDuration,
@@ -52,6 +56,8 @@ fun TimeTrialSetupRoute(
         },
         onBack = onBack,
         modifier = modifier,
+        coachOn = coachOn,
+        onPickCoach = prefs::setCoachOn,
     )
 }
 
@@ -70,6 +76,8 @@ fun TimeTrialSetupScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onPickRideOrDie: (Boolean) -> Unit = {},
+    coachOn: Boolean = true,
+    onPickCoach: (Boolean) -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -89,13 +97,13 @@ fun TimeTrialSetupScreen(
                     selected = uiState.durationMin,
                     onPick = onPickDuration,
                 )
-                OrEyebrow("Warm-up (minutes)", modifier = Modifier.padding(top = OrSpacing.lg))
+                OrEyebrow("Warm-up (minutes)", modifier = Modifier.padding(top = OrSpacing.md))
                 ChipRow(
                     options = TimeTrialOptions.WarmupsMin,
                     selected = uiState.warmupMin,
                     onPick = onPickWarmup,
                 )
-                OrEyebrow("Target output", modifier = Modifier.padding(top = OrSpacing.lg))
+                OrEyebrow("Target output", modifier = Modifier.padding(top = OrSpacing.md))
                 Row(
                     modifier = Modifier.padding(top = OrSpacing.sm),
                     horizontalArrangement = Arrangement.spacedBy(OrSpacing.sm),
@@ -114,16 +122,16 @@ fun TimeTrialSetupScreen(
                         horizontalArrangement = Arrangement.spacedBy(OrSpacing.sm),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        OrSecondaryButton(text = "−10", onClick = { onNudgeCustom(-10) })
-                        OrSecondaryButton(text = "−1", onClick = { onNudgeCustom(-1) })
+                        OrSecondaryButton(text = "−50", onClick = { onNudgeCustom(-50) })
+                        OrSecondaryButton(text = "−5", onClick = { onNudgeCustom(-5) })
                         Text(
                             text = "${uiState.customKj} kJ",
                             style = OrType.Title,
                             color = OrColors.OnBackground,
                             modifier = Modifier.padding(horizontal = OrSpacing.sm),
                         )
-                        OrSecondaryButton(text = "+1", onClick = { onNudgeCustom(1) })
-                        OrSecondaryButton(text = "+10", onClick = { onNudgeCustom(10) })
+                        OrSecondaryButton(text = "+5", onClick = { onNudgeCustom(5) })
+                        OrSecondaryButton(text = "+50", onClick = { onNudgeCustom(50) })
                     }
                 }
                 Text(
@@ -132,7 +140,7 @@ fun TimeTrialSetupScreen(
                     color = OrColors.OnSurfaceMuted,
                     modifier = Modifier.padding(top = OrSpacing.sm),
                 )
-                OrEyebrow("Mode", modifier = Modifier.padding(top = OrSpacing.lg))
+                OrEyebrow("Mode and coach", modifier = Modifier.padding(top = OrSpacing.md))
                 Row(
                     modifier = Modifier.padding(top = OrSpacing.sm),
                     horizontalArrangement = Arrangement.spacedBy(OrSpacing.sm),
@@ -141,6 +149,9 @@ fun TimeTrialSetupScreen(
                     if (uiState.rideOrDieAvailable) {
                         OrChip(text = "Ride or Die", selected = uiState.rideOrDie, onClick = { onPickRideOrDie(true) })
                     }
+                    Spacer(Modifier.width(OrSpacing.lg))
+                    OrChip(text = "Coach on", selected = coachOn, onClick = { onPickCoach(true) })
+                    OrChip(text = "Coach off", selected = !coachOn, onClick = { onPickCoach(false) })
                 }
                 Text(
                     text = TimeTrialSetupLabels.modeCaption(uiState),
@@ -156,6 +167,13 @@ fun TimeTrialSetupScreen(
                 )
             }
             Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                OrEyebrow("Medals")
+                Text(
+                    text = uiState.medalsCaption,
+                    style = OrType.Body,
+                    color = OrColors.OnBackground,
+                    modifier = Modifier.padding(top = OrSpacing.xs, bottom = OrSpacing.md),
+                )
                 OrEyebrow("${uiState.durationMin}-minute leaderboard", color = OrColors.Accent)
                 Board(uiState.board, modifier = Modifier.padding(top = OrSpacing.sm))
             }
@@ -224,6 +242,9 @@ private fun BoardRow(row: TrialBoardRow) {
                 modifier = Modifier.width(48.dp),
             )
             Text(text = row.outputLabel, style = OrType.Title, color = OrColors.OnBackground)
+            row.boostsLabel?.let {
+                Text(text = it, style = OrType.Body, color = TrialPalette.Boost, modifier = Modifier.padding(start = OrSpacing.md))
+            }
         }
     }
 }

@@ -21,6 +21,8 @@ data class TrialBoardRow(
     val outputLabel: String,
     val avgPowerLabel: String,
     val dateLabel: String,
+    /** The attempt's medal and claimed boosts, or `null` when it claimed none. */
+    val boostsLabel: String? = null,
 )
 
 /**
@@ -45,6 +47,10 @@ data class TimeTrialSetupUiState(
     /** Ride or Die picked, and whether it can be: it needs a best or a target to judge against. */
     val rideOrDie: Boolean = false,
     val rideOrDieAvailable: Boolean = false,
+    /** The rider's medals and claimed boosts across every length. */
+    val medalsCaption: String = "",
+    /** The best at this length in whole kJ, which the custom target starts from. */
+    val bestKj: Int? = null,
 ) {
     companion object {
         const val DEFAULT_CUSTOM_KJ = 100
@@ -83,6 +89,7 @@ object TrialBoardMapper {
                 outputLabel = "%.1f kJ".format(result.outputKj),
                 avgPowerLabel = "${result.avgWatts} W avg",
                 dateLabel = dateFormatter.format(Instant.ofEpochMilli(result.finishedEpochMs).atZone(zoneId)),
+                boostsLabel = BoostLabels.board(result.boostsClaimed),
             )
         }
 }
@@ -151,6 +158,8 @@ class TimeTrialSetupViewModel(
             targetCaption = TargetLabels.caption(choice, joules, duration, best, monthBest),
             rideOrDie = rod && (best != null || joules != null),
             rideOrDieAvailable = best != null || joules != null,
+            medalsCaption = BoostLabels.cabinet(mine),
+            bestKj = best?.let { (it.joules / 1000).toInt() },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TimeTrialSetupUiState())
 
@@ -167,13 +176,20 @@ class TimeTrialSetupViewModel(
         rideOrDie.value = on
     }
 
-    /** Picks how the target is set. */
+    private var customTouched = false
+
+    /**
+     * Picks how the target is set. The first time Custom is picked it starts from the best at
+     * this length, so the number to change is already close.
+     */
     fun pickTarget(choice: TargetChoice) {
-        target.value = target.value.copy(choice = choice)
+        val seed = if (choice == TargetChoice.CUSTOM && !customTouched) uiState.value.bestKj else null
+        target.value = target.value.copy(choice = choice, customKj = seed ?: target.value.customKj)
     }
 
     /** Moves the custom target by [deltaKj], never below 1 kJ. */
     fun nudgeCustom(deltaKj: Int) {
+        customTouched = true
         val current = target.value
         target.value = current.copy(choice = TargetChoice.CUSTOM, customKj = (current.customKj + deltaKj).coerceIn(1, 5_000))
     }

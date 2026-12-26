@@ -45,7 +45,8 @@ data class GhostSurge(val inSec: Int, val watts: Int, val resistance: Int?)
  * @param gapSec seconds ahead of the ghost (or the target's pacer); negative when behind.
  * @param gapKj output ahead of the ghost (or the target's path); negative when behind.
  * @param gradePercent how hard the ghost's next stretch is against its own average, as a hill.
- * @param boostLevel 0–3, for an unbroken run at or above [neededWatts]: 10 s, 30 s, 60 s.
+ * @param boostLevel 0–3, for an unbroken run at or above [neededWatts]: 10 s, 30 s, 60 s. It only
+ *   lights the tunnel; the boosts a rider claims are [BoostChallenges].
  * @param boostSec how long that run has lasted.
  */
 data class CoachState(
@@ -167,7 +168,6 @@ object TrialCoach {
             neededWatts = neededWatts,
             gapKj = gapKj,
             boostLevel = boostLevel,
-            surge = surge,
             projectedKj = (joules + powerNow.toLong() * remaining) / 1000.0,
             rival = if (target != null) "target" else "ghost",
         ).copy(matchHint = hint)
@@ -205,7 +205,6 @@ object TrialCoach {
         neededWatts: Int?,
         gapKj: Double?,
         boostLevel: Int,
-        surge: GhostSurge?,
         projectedKj: Double,
         rival: String,
     ): CoachCue {
@@ -230,15 +229,10 @@ object TrialCoach {
             }
         }
 
-        if (surge != null && !behind) {
-            val res = surge.resistance?.let { " at resistance $it" }.orEmpty()
-            return CoachCue("GHOST ATTACKS IN ${surge.inSec}s", "It jumps to ${surge.watts} W$res. Cover it.", CueTone.PUSH)
-        }
-
         return when {
             behind && short > 0 -> CoachCue("SPEED UP", "Need $neededWatts W, you're at $powerNow W. Find +$short W.", CueTone.PUSH)
             behind -> CoachCue("CLOSING IN", "$powerNow W is reeling the $rival in. Keep it there.", CueTone.HOLD)
-            short <= 0 && boostLevel > 0 -> CoachCue("BOOST ×$boostLevel", "Pulling away at $powerNow W. %+.1f kJ.".format(gapKj ?: 0.0), CueTone.BOOST)
+            short <= 0 && boostLevel > 0 -> CoachCue("PULLING AWAY", "$powerNow W is stretching the lead. %+.1f kJ.".format(gapKj ?: 0.0), CueTone.BOOST)
             short <= 0 -> CoachCue("ON PACE", "Ahead by %.1f kJ. Hold $neededWatts W or more.".format(gapKj ?: 0.0), CueTone.HOLD)
             else -> CoachCue("DON'T FADE", "Down to $powerNow W. Hold $neededWatts W to stay ahead.", CueTone.PUSH)
         }
@@ -312,12 +306,19 @@ object TrialCoach {
 }
 
 /** A moment worth celebrating (or warning about), flashed over the screen for a few seconds. */
-data class TrialFlare(val title: String, val subtitle: String, val tone: CueTone, val atSec: Int)
+data class TrialFlare(
+    val title: String,
+    val subtitle: String,
+    val tone: CueTone,
+    val atSec: Int,
+    /** A boost's result: shown even with the coach switched off. */
+    val boost: Boolean = false,
+)
 
 /**
  * Spots the moments that earn a flare, by comparing each second's [CoachState] with the last:
- * passing the ghost or losing to it, a higher boost level, quarter marks, the last minute and the
- * last ten seconds. It remembers only what it needs to fire each flare once.
+ * passing the ghost or losing to it, quarter marks, the last minute and the last ten seconds.
+ * (A boost's own flare comes from [BoostLabels.flare].) It remembers only what it needs to fire each flare once.
  */
 class FlareDetector {
     private var last: CoachState? = null
@@ -354,10 +355,6 @@ class FlareDetector {
                     TrialFlare("${rival.uppercase()} TOOK THE LEAD", "Answer it. Speed up now.", CueTone.PUSH, sec)
                 }
             }
-        }
-
-        if (state.boostLevel > prev.boostLevel) {
-            return TrialFlare("BOOST ×${state.boostLevel}", "${state.boostSec}s straight above ${state.neededWatts ?: 0} W", CueTone.BOOST, sec)
         }
 
         val marks = listOf(

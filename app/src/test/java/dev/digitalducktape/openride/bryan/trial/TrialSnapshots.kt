@@ -74,6 +74,7 @@ class TrialSnapshots {
             flare = if (flare) TrialFlare("PASSED THE GHOST!", "You're in front. Now stay there.", CueTone.BOOST, doneSec) else null,
             effortResistance = effort.map { 30 + (it - 200) / 4 },
             effortCadence = effort.map { 84 },
+            boosts = BoostChallenges.run(effort, durationSec, ghost.avgWatts),
         )
     }
 
@@ -107,7 +108,15 @@ class TrialSnapshots {
 
         val behind = state(440) { t -> 222 + ((t * 5) % 11) }
         val ahead = state(700) { t -> 250 + ((t * 5) % 11) }
+        // 250 W, a fade to 205 W from 400 s, then (for the hold shots) 290 W once the boost is on.
+        val fade = { t: Int -> if (t < 400) 250 + ((t * 5) % 11) else if (t < 408) 205 else 290 }
         val shots = listOf(
+            Triple("boost-offer", state(406, myWatts = fade), 0),
+            Triple("boost-hold", state(414, myWatts = fade), 0),
+            Triple("boost-hold-tunnel", state(414, myWatts = fade), 1),
+            Triple("boost-claimed", state(419, myWatts = fade).let { it.copy(flare = BoostLabels.flare(it.boosts.last!!, it.boosts.claimed, 419)) }, 0),
+            Triple("coach-off", behind, 0),
+            Triple("coach-off-tunnel", behind, 1),
             Triple("trial-dashboard-behind", behind, 0),
             Triple("trial-dashboard-ahead", ahead, 0),
             Triple("trial-tunnel-behind", behind, 1),
@@ -127,7 +136,9 @@ class TrialSnapshots {
                     if (showSetup) {
                         TimeTrialSetupScreen(
                             uiState = TimeTrialSetupUiState(
-                                board = TrialBoardMapper.rows(listOf(ghost)),
+                                board = TrialBoardMapper.rows(listOf(ghost.copy(boostsClaimed = 4, boostsOffered = 5), ghost)),
+                                medalsCaption = BoostLabels.cabinet(listOf(ghost.copy(boostsClaimed = 4), ghost.copy(boostsClaimed = 6), ghost.copy(boostsClaimed = 1))),
+                                customKj = 300,
                                 availableTargets = TargetChoice.entries.toSet(),
                                 targetChoice = TargetChoice.CUSTOM,
                                 rideOrDie = true,
@@ -148,6 +159,7 @@ class TrialSnapshots {
                                 onSkipWarmup = {},
                                 onEndRide = {},
                                 initialPage = current.third,
+                                coachOn = !current.first.startsWith("coach-off"),
                             )
                         }
                     }

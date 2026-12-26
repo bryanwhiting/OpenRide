@@ -29,6 +29,9 @@ data class TrialResult(
     val power: List<Int>,
     val resistance: List<Int> = emptyList(),
     val cadence: List<Int> = emptyList(),
+    /** Boosts claimed and offered in this attempt (see [BoostChallenges]); 0 for older attempts. */
+    val boostsClaimed: Int = 0,
+    val boostsOffered: Int = 0,
 ) {
     /** Resistance and cadence are known for every second of the effort. */
     val hasDetail: Boolean get() = resistance.size == power.size && cadence.size == power.size && power.isNotEmpty()
