@@ -49,7 +49,7 @@ data class TimeTrialSetupUiState(
     val rideOrDieAvailable: Boolean = false,
     /** The rider's medals and claimed boosts across every length. */
     val medalsCaption: String = "",
-    /** The best at this length in whole kJ, which the custom target starts from. */
+    /** The best at this length to the nearest 5 kJ, which the custom target starts from. */
     val bestKj: Int? = null,
 ) {
     companion object {
@@ -159,7 +159,8 @@ class TimeTrialSetupViewModel(
             rideOrDie = rod && (best != null || joules != null),
             rideOrDieAvailable = best != null || joules != null,
             medalsCaption = BoostLabels.cabinet(mine),
-            bestKj = best?.let { (it.joules / 1000).toInt() },
+            // To the nearest 5, so the 5 and 50 kJ steps land on round numbers.
+            bestKj = best?.let { ((it.joules + 2_500) / 5_000 * 5).toInt() },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TimeTrialSetupUiState())
 
